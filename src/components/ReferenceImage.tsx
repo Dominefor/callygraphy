@@ -239,6 +239,8 @@ interface ReferenceImageProps {
   /** Показывать крупный музейный постер или компактный портрет */
   size?: 'thumb' | 'card' | 'portrait' | 'work';
   onOpenLightbox?: () => void;
+  /** Предпочтительный нативный триггер через <label htmlFor={uploadInputId}> для iOS Safari */
+  uploadInputId?: string;
   /** Необязательный обработчик ручной загрузки фото пользователем */
   onRequestUpload?: () => void;
   alt?: string;
@@ -263,6 +265,7 @@ export function ReferenceImage({
   className = '',
   size = 'card',
   onOpenLightbox,
+  uploadInputId,
   onRequestUpload,
   alt,
 }: ReferenceImageProps) {
@@ -423,7 +426,7 @@ export function ReferenceImage({
       )}
 
       {/* Компактные кнопки «Повторить» и «Загрузить фото» на заглушке крупного размера */}
-      {(size === 'portrait' || size === 'work') && (hasCandidates || onRequestUpload) && (
+      {(size === 'portrait' || size === 'work') && (hasCandidates || uploadInputId || onRequestUpload) && (
         <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 relative z-10">
           {hasCandidates && (
             <button
@@ -436,18 +439,29 @@ export function ReferenceImage({
               {retrying ? 'Загрузка...' : 'Повторить'}
             </button>
           )}
-          {onRequestUpload && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRequestUpload();
-              }}
-              className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg)]/90 hover:bg-[var(--bg)] border border-[var(--divider-strong)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 transition-colors"
+          {uploadInputId ? (
+            <label
+              htmlFor={uploadInputId}
+              onClick={(e) => e.stopPropagation()}
+              className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg)]/90 hover:bg-[var(--bg)] border border-[var(--divider-strong)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 transition-colors cursor-pointer"
             >
               <Upload size={11} />
               Загрузить фото
-            </button>
+            </label>
+          ) : (
+            onRequestUpload && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRequestUpload();
+                }}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg)]/90 hover:bg-[var(--bg)] border border-[var(--divider-strong)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 transition-colors"
+              >
+                <Upload size={11} />
+                Загрузить фото
+              </button>
+            )
           )}
         </div>
       )}

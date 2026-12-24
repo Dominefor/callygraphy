@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -33,6 +33,11 @@ import {
   saveMedia,
   updateEntryAndMediaAtomic,
 } from '../utils/db';
+import {
+  formatDetailedError,
+  readFileToBufferedSource,
+  type BufferedFileData,
+} from '../utils/fileInspect';
 import { compressImageFile, createId, DEFAULT_EDIT_STATE } from '../utils/image';
 import { formatDateRu } from '../utils/analytics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
@@ -79,8 +84,6 @@ export function EntryDetailModal({
   const [editingMeta, setEditingMeta] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const refInputRef = useRef<HTMLInputElement | null>(null);
-  const extraPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const activePhoto = entry.photos[photoIdx] ?? entry.photos[0];
   const activeMedia = useMediaRecord(activePhoto?.mediaId, refreshKey);
@@ -120,14 +123,20 @@ export function EntryDetailModal({
 
   const handleUploadReference = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? []);
-    e.target.value = '';
     const file = picked[0];
-    if (!file) return;
+    if (!file) {
+      e.target.value = '';
+      setUploadError('Файл образца не был выбран.');
+      return;
+    }
 
     setUploadError(null);
-    setUploadStatus('Сжимаю образец...');
+    setUploadStatus(`Читаю образец: ${file.name}...`);
     try {
-      const compressed = await compressImageFile(file);
+      const buffered = await readFileToBufferedSource(file);
+      e.target.value = '';
+      setUploadStatus(`Сжимаю образец (${buffered.detectedFormat})...`);
+      const compressed = await compressImageFile(buffered);
       const mediaId = createId('ref');
       const mediaRec: MediaRecord = {
         id: mediaId,
@@ -158,13 +167,14 @@ export function EntryDetailModal({
         savedEntries: 1,
         savedPhotos: 1,
         failedCount: 0,
-        samples: [{ name: file.name, type: file.type || 'unknown', size: file.size }],
+        samples: [{ name: file.name, type: file.type || buffered.inferredMime, size: file.size }],
         errors: [],
       });
       onUpdated(nextEntry);
       setViewMode('ref');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Не удалось загрузить образец';
+      e.target.value = '';
+      const msg = formatDetailedError(err);
       await addImportLog({
         id: createId('log'),
         createdAt: Date.now(),
@@ -184,22 +194,41 @@ export function EntryDetailModal({
 
   const handleAddMorePhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    if (picked.length === 0) return;
+    if (picked.length === 0) {
+      e.target.value = '';
+      setUploadError('Браузер не передал файлы (0 шт.).');
+      return;
+    }
 
     setUploadError(null);
+    setUploadStatus(`Получено файлов: ${picked.length}. Читаю...`);
+
+    const bufferedList: BufferedFileData[] = [];
+    const errors: ImportLogError[] = [];
+    for (let i = 0; i < picked.length; i++) {
+      const f = picked[i];
+      try {
+        bufferedList.push(await readFileToBufferedSource(f));
+      } catch (err) {
+        errors.push({
+          fileName: f.name || `Фото ${i + 1}`,
+          message: formatDetailedError(err),
+        });
+      }
+    }
+    e.target.value = '';
+
     const added: PhotoItem[] = [];
     const mediaRecords: MediaRecord[] = [];
-    const errors: ImportLogError[] = [];
     const now = Date.now();
 
     try {
-      for (let i = 0; i < picked.length; i++) {
-        const file = picked[i];
-        setUploadStatus(`Обработка ${i + 1} из ${picked.length}...`);
+      for (let i = 0; i < bufferedList.length; i++) {
+        const buffered = bufferedList[i];
+        setUploadStatus(`Сжатие ${i + 1} из ${bufferedList.length}: ${buffered.name}...`);
         await new Promise((r) => setTimeout(r, 0));
         try {
-          const compressed = await compressImageFile(file);
+          const compressed = await compressImageFile(buffered);
           const mediaId = createId('media');
           mediaRecords.push({
             id: mediaId,
@@ -215,13 +244,14 @@ export function EntryDetailModal({
           added.push({ id: createId('photo'), mediaId, addedAt: now });
         } catch (err) {
           errors.push({
-            fileName: file.name || `Фото ${i + 1}`,
-            message: err instanceof Error ? err.message : 'Ошибка обработки фото',
+            fileName: buffered.name || `Фото ${i + 1}`,
+            message: formatDetailedError(err),
           });
         }
       }
 
       if (added.length > 0) {
+        setUploadStatus(`Сохраняю в базу (${added.length} шт.)...`);
         const nextPhotos = [...entry.photos, ...added];
         const nextEntry: JournalEntry = {
           ...entry,
@@ -253,7 +283,7 @@ export function EntryDetailModal({
         setUploadError(errors[0].message);
       }
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Не удалось добавить фото в запись');
+      setUploadError(formatDetailedError(err));
     } finally {
       setUploadStatus(null);
     }
@@ -278,18 +308,18 @@ export function EntryDetailModal({
       aria-label={`Запись от ${formatDateRu(entry.date)}`}
     >
       <input
-        ref={refInputRef}
+        id="yume-entry-ref-input"
         type="file"
-        accept="image/*"
-        className="hidden"
+        accept="image/jpeg,image/png,image/webp,image/*"
+        className="sr-only"
         onChange={(e) => void handleUploadReference(e)}
       />
       <input
-        ref={extraPhotoInputRef}
+        id="yume-entry-extra-input"
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp,image/*"
         multiple
-        className="hidden"
+        className="sr-only"
         onChange={(e) => void handleAddMorePhotos(e)}
       />
 
@@ -370,20 +400,26 @@ export function EntryDetailModal({
             >
               Моя работа
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!entry.referencePhotoId) refInputRef.current?.click();
-                else setViewMode('ref');
-              }}
-              className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                viewMode === 'ref'
-                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
-                  : 'text-[var(--text-muted)]'
-              }`}
-            >
-              {entry.referencePhotoId ? 'Образец' : '+ Образец'}
-            </button>
+            {entry.referencePhotoId ? (
+              <button
+                type="button"
+                onClick={() => setViewMode('ref')}
+                className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  viewMode === 'ref'
+                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                Образец
+              </button>
+            ) : (
+              <label
+                htmlFor="yume-entry-ref-input"
+                className="flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap text-[var(--text-muted)] flex items-center justify-center cursor-pointer"
+              >
+                + Образец
+              </label>
+            )}
             {entry.referencePhotoId && (
               <button
                 type="button"
@@ -538,15 +574,14 @@ export function EntryDetailModal({
                 )}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => extraPhotoInputRef.current?.click()}
-              className="w-14 h-16 rounded-xl bg-[var(--surface)] border border-dashed border-[var(--divider-strong)] flex flex-col items-center justify-center gap-0.5 text-[var(--text-muted)] shrink-0"
+            <label
+              htmlFor="yume-entry-extra-input"
+              className="w-14 h-16 rounded-xl bg-[var(--surface)] border border-dashed border-[var(--divider-strong)] flex flex-col items-center justify-center gap-0.5 text-[var(--text-muted)] shrink-0 cursor-pointer"
               aria-label="Добавить ещё лист в серию"
             >
               <ImagePlus size={18} />
               <span className="text-[10px]">Лист</span>
-            </button>
+            </label>
           </div>
 
           {/* Image actions */}
@@ -585,13 +620,12 @@ export function EntryDetailModal({
               </>
             )}
             {entry.referencePhotoId && (
-              <button
-                type="button"
-                onClick={() => refInputRef.current?.click()}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+              <label
+                htmlFor="yume-entry-ref-input"
+                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium inline-flex items-center cursor-pointer"
               >
                 Заменить образец
-              </button>
+              </label>
             )}
             <button
               type="button"

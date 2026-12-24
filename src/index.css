@@ -145,7 +145,7 @@
     font-size: 16px;
   }
 
-  button, a, [role="button"], [role="tab"] {
+  button, a, label, input[type="file"], [role="button"], [role="tab"] {
     touch-action: manipulation;
   }
 

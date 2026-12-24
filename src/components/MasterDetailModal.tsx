@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -13,6 +13,7 @@ import { TRADITION_META } from '../data/catalog';
 import { getAssetById, getMasterAsset, type ReferenceAsset } from '../data/referenceAssets';
 import type { AddEntryPrefill, MasterProfile, StyleProfile } from '../types/models';
 import { saveCustomMaster, saveMedia } from '../utils/db';
+import { formatDetailedError, readFileToBufferedSource } from '../utils/fileInspect';
 import { compressImageFile, createId, DEFAULT_EDIT_STATE } from '../utils/image';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { ReferenceImage, WorkLightboxModal } from './ReferenceImage';
@@ -71,7 +72,7 @@ export function MasterDetailModal({
     char: string;
   } | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const meta = TRADITION_META[master.tradition];
   const portraitAsset = getMasterAsset(master.id);
@@ -92,11 +93,18 @@ export function MasterDetailModal({
     ? allMasters.find((m) => m.id === activeComparison.otherMasterId)
     : undefined;
 
-  const handleUploadPortrait = async (file: File | undefined) => {
-    if (!file) return;
+  const handleUploadPortrait = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = Array.from(e.target.files ?? [])[0];
+    if (!file) {
+      e.target.value = '';
+      return;
+    }
     setUploading(true);
+    setUploadError(null);
     try {
-      const compressed = await compressImageFile(file);
+      const buffered = await readFileToBufferedSource(file);
+      e.target.value = '';
+      const compressed = await compressImageFile(buffered);
       const mediaId = createId('mref');
       await saveMedia({
         id: mediaId,
@@ -113,8 +121,9 @@ export function MasterDetailModal({
       await saveCustomMaster({ ...master, referencePhotoId: mediaId });
       setLocalPhotoId(mediaId);
       onMasterUpdated?.();
-    } catch {
-      // Quietly ignore malformed file
+    } catch (err) {
+      e.target.value = '';
+      setUploadError(formatDetailedError(err));
     } finally {
       setUploading(false);
     }
@@ -142,15 +151,12 @@ export function MasterDetailModal({
       aria-label={`Альбом мастера: ${master.name}`}
     >
       <input
-        ref={fileInputRef}
+        id="yume-master-photo-input"
         type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          const picked = e.target.files?.[0];
-          e.target.value = '';
-          void handleUploadPortrait(picked);
-        }}
+        accept="image/jpeg,image/png,image/webp,image/*"
+        disabled={uploading}
+        className="sr-only"
+        onChange={(e) => void handleUploadPortrait(e)}
       />
 
       <div
@@ -236,7 +242,7 @@ export function MasterDetailModal({
                     fallbackTradition={master.tradition}
                     fallbackTitle={master.name}
                     size="portrait"
-                    onRequestUpload={() => fileInputRef.current?.click()}
+                    uploadInputId="yume-master-photo-input"
                     onOpenLightbox={
                       portraitAsset && !effectivePhotoId
                         ? () =>
@@ -261,15 +267,20 @@ export function MasterDetailModal({
                       ? 'Показан ваш загруженный локальный портрет (хранится в IndexedDB).'
                       : portraitAsset?.caption ?? 'Изображение не загружено — показана музейная карточка.'}
                   </p>
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[var(--surface)] hover:bg-[var(--surface-2)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+                  {uploadError && (
+                    <p className="text-[11px] text-[#C82E2E] dark:text-[#FF8E8E] font-medium">
+                      {uploadError}
+                    </p>
+                  )}
+                  <label
+                    htmlFor="yume-master-photo-input"
+                    className={`min-h-[42px] px-3.5 rounded-xl bg-[var(--surface)] hover:bg-[var(--surface-2)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                      uploading ? 'opacity-50 pointer-events-none' : ''
+                    }`}
                   >
                     <Upload size={14} />
                     {uploading ? 'Сохраняю...' : 'Загрузить свой портрет'}
-                  </button>
+                  </label>
                 </div>
               </div>
 

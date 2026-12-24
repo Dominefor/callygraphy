@@ -36,6 +36,7 @@ interface ReferenceViewProps {
   onViewMasterProgress: (masterId: string) => void;
   onMastersChanged: () => Promise<void>;
   onEntrySaved?: () => void;
+  onOpenOfflinePacks?: () => void;
 }
 
 /**
@@ -67,6 +68,7 @@ export function ReferenceView({
   onViewMasterProgress,
   onMastersChanged,
   onEntrySaved,
+  onOpenOfflinePacks,
 }: ReferenceViewProps) {
   const [section, setSection] = useState<'masters' | 'styles' | 'basics' | 'strokes'>('masters');
   const [showAddMaster, setShowAddMaster] = useState(false);
@@ -870,7 +872,10 @@ export function ReferenceView({
                 )}
                 <button
                   type="button"
-                  onClick={() => setShowPacksManager(true)}
+                  onClick={() => {
+                    if (onOpenOfflinePacks) onOpenOfflinePacks();
+                    else setShowPacksManager(true);
+                  }}
                   className="min-h-[34px] px-3 rounded-xl bg-[#FF4D4D] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Package size={14} />

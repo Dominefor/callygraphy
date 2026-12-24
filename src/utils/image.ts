@@ -1,4 +1,5 @@
 import type { PhotoEditState, Point2D } from '../types/models';
+import { formatDetailedError, type BufferedFileData } from './fileInspect';
 
 export const DEFAULT_EDIT_STATE: PhotoEditState = {
   rotate: 0,
@@ -94,22 +95,44 @@ export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): voi
   }
 }
 
-export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
-  const url = URL.createObjectURL(blob);
-  try {
+export function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.length > 0) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('FileReader вернул пустой результат'));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('FileReader не смог прочитать файл'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function loadImageBySrc(src: string, label: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () =>
-        reject(
-          new Error(
-            `Не удалось декодировать изображение (${blob.type || 'неизвестный формат'})`
-          )
-        );
-      img.src = url;
-    });
-    return img;
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Не удалось декодировать изображение (${label})`));
+    img.src = src;
+  });
+}
+
+export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  const label = blob.type || 'неизвестный формат';
+  const url = URL.createObjectURL(blob);
+  try {
+    return await loadImageBySrc(url, label);
+  } catch (objectUrlErr) {
+    // Второй резервный путь для iOS Safari WebKit: чтение через FileReader.readAsDataURL
+    try {
+      const dataUrl = await readBlobAsDataUrl(blob);
+      return await loadImageBySrc(dataUrl, label);
+    } catch {
+      throw objectUrlErr;
+    }
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -143,37 +166,42 @@ function drawResizedSource(
   return canvas;
 }
 
-function describeDecodeError(file: File, err: unknown): Error {
-  const name = file.name || 'фото';
-  const type = file.type || 'без MIME-типа';
+function describeDecodeError(nameRaw: string, typeRaw: string, err: unknown): Error {
+  const name = nameRaw || 'фото';
+  const type = typeRaw || 'без MIME-типа';
   const lower = `${name} ${type}`.toLowerCase();
   if (lower.includes('heic') || lower.includes('heif')) {
     return new Error(
-      `Файл «${name}» в формате HEIC/HEIF не декодировался браузером. Выберите JPEG/PNG или переведите в «Наиболее совместимый» в Настройках камеры iPhone.`
+      `Файл «${name}» в формате HEIC/HEIF не декодировался браузером (${formatDetailedError(err)}). Выберите JPEG/PNG или «Наиболее совместимый» в Настройках камеры iPhone.`
     );
   }
   if (lower.includes('dng') || lower.includes('raw')) {
     return new Error(`Файл «${name}» (${type}) в формате RAW не поддерживается для сжатия в браузере.`);
   }
-  const detail = err instanceof Error ? err.message : 'ошибка декодирования';
-  return new Error(`Файл «${name}» (${type}): ${detail}`);
+  return new Error(`Файл «${name}» (${type}): ${formatDetailedError(err)}`);
 }
 
 /**
  * Сжимает одно изображение строго последовательно (без параллельных canvas в памяти):
- * 1) пробует createImageBitmap(file), при сбое — откат на <img>
- * 2) рендерит и кодирует full (<=1440px, JPEG 0.82), затем очищает canvas
- * 3) рендерит и кодирует thumb (<=380px, JPEG 0.72), затем очищает canvas
- * 4) проверяет ненулевой размер обоих Blob и закрывает ImageBitmap.
+ * 1) принимает File или уже буферизованный в памяти BufferedFileData
+ * 2) пробует createImageBitmap(blob), при сбое — откат на <img> (ObjectURL -> FileReader DataURL)
+ * 3) рендерит и кодирует full (<=1440px, JPEG 0.82), затем очищает canvas
+ * 4) рендерит и кодирует thumb (<=380px, JPEG 0.72), затем очищает canvas
+ * 5) проверяет ненулевой размер обоих Blob и закрывает ImageBitmap.
  */
-export async function compressImageFile(file: File): Promise<{
+export async function compressImageFile(input: File | BufferedFileData): Promise<{
   thumbBlob: Blob;
   fullBlob: Blob;
   width: number;
   height: number;
 }> {
-  if (!file || file.size <= 0) {
-    throw new Error(`Файл «${file?.name || 'фото'}» пустой (0 байт).`);
+  const isBuffered = 'buffer' in input && 'blob' in input;
+  const blob: Blob = isBuffered ? input.blob : input;
+  const fileName = input.name || 'фото';
+  const fileMime = (isBuffered ? input.type || input.inferredMime : input.type) || '';
+
+  if (!blob || blob.size <= 0) {
+    throw new Error(`Файл «${fileName}» пустой (0 байт).`);
   }
 
   let bitmap: ImageBitmap | null = null;
@@ -185,19 +213,19 @@ export async function compressImageFile(file: File): Promise<{
   try {
     if (typeof createImageBitmap === 'function') {
       try {
-        bitmap = await createImageBitmap(file);
+        bitmap = await createImageBitmap(blob);
         srcW = bitmap.width;
         srcH = bitmap.height;
         source = bitmap;
       } catch {
         bitmap = null;
-        imgEl = await loadImageFromBlob(file);
+        imgEl = await loadImageFromBlob(blob);
         srcW = imgEl.naturalWidth || imgEl.width;
         srcH = imgEl.naturalHeight || imgEl.height;
         source = imgEl;
       }
     } else {
-      imgEl = await loadImageFromBlob(file);
+      imgEl = await loadImageFromBlob(blob);
       srcW = imgEl.naturalWidth || imgEl.width;
       srcH = imgEl.naturalHeight || imgEl.height;
       source = imgEl;
@@ -208,7 +236,7 @@ export async function compressImageFile(file: File): Promise<{
     }
   } catch (err) {
     (bitmap as ImageBitmap | null)?.close();
-    throw describeDecodeError(file, err);
+    throw describeDecodeError(fileName, fileMime, err);
   }
 
   let fullCanvas: HTMLCanvasElement | null = null;

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { INITIAL_STYLES, TRADITION_META } from './data/catalog';
 import type {
   AppSettings,
   AddEntryPrefill,
+  ImportLogError,
   JournalEntry,
   MainTab,
   MasterProfile,
@@ -14,11 +15,13 @@ import type {
 import {
   EMPTY_FILTER,
   type EntryFilter,
+  formatBytes,
   formatShortDateRu,
   getActiveTraditionTheme,
   pluralize,
 } from './utils/analytics';
 import {
+  addImportLog,
   DEFAULT_SETTINGS,
   deleteEntriesAndMedia,
   getAllEntries,
@@ -26,6 +29,13 @@ import {
   loadSettings,
   saveSettings,
 } from './utils/db';
+import {
+  formatDetailedError,
+  readFileToBufferedSource,
+  type BufferedFileData,
+} from './utils/fileInspect';
+import { createId } from './utils/image';
+import type { SettingsSubpageId } from './utils/settingsSummary';
 import { isDemoEntry } from './utils/demoDetector';
 import { UmeFlowerMark } from './components/brand/UmeFlowerMark';
 import { TraditionFlowerBadge } from './components/brand/TraditionFlowerBadge';
@@ -35,7 +45,11 @@ import { JournalView } from './components/JournalView';
 import { StudioView } from './components/StudioView';
 import { ReferenceView } from './components/ReferenceView';
 import { SettingsView } from './components/SettingsView';
-import { AddEntrySheet, type AddEntryResultSummary } from './components/AddEntrySheet';
+import {
+  AddEntrySheet,
+  type AddEntryResultSummary,
+  type RootPickedBatch,
+} from './components/AddEntrySheet';
 import { EntryDetailModal } from './components/EntryDetailModal';
 import { PeekSheet } from './components/PeekSheet';
 
@@ -52,6 +66,7 @@ export default function App() {
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [masters, setMasters] = useState<MasterProfile[]>([]);
   const [activeTab, setActiveTab] = useState<MainTab>('journal');
+  const [settingsSubpage, setSettingsSubpage] = useState<SettingsSubpageId | null>(null);
 
   const [filter, setFilter] = useState<EntryFilter>(EMPTY_FILTER);
   const [forceFeedNonce, setForceFeedNonce] = useState(0);
@@ -66,6 +81,8 @@ export default function App() {
 
   const [addOpen, setAddOpen] = useState(false);
   const [addPrefill, setAddPrefill] = useState<AddEntryPrefill | null>(null);
+  const [rootPickedBatch, setRootPickedBatch] = useState<RootPickedBatch | null>(null);
+  const batchNonceRef = useRef(0);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [peekTarget, setPeekTarget] = useState<PeekTarget | null>(null);
@@ -129,8 +146,139 @@ export default function App() {
   }, [activeTraditionTheme]);
 
   const handleSelectTab = (tab: MainTab) => {
+    if (tab === 'settings' && activeTab === 'settings') {
+      setSettingsSubpage(null);
+    }
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
+  const handleOpenOfflinePacks = useCallback(() => {
+    setSettingsSubpage('packs');
+    setActiveTab('settings');
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
+  const handleRootFileInputChange = async (
+    kind: 'single' | 'bulk',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const inputEl = e.currentTarget;
+    // КРИТИЧНО для iOS Safari Standalone PWA: копируем FileList и сразу читаем arrayBuffer() ДО сброса input.value
+    const picked = Array.from(inputEl.files ?? []);
+    const nonce = ++batchNonceRef.current;
+    setAddOpen(true);
+
+    if (picked.length === 0) {
+      inputEl.value = '';
+      const emptyErr: ImportLogError = {
+        fileName: 'Системный выбор',
+        message: 'Браузер не передал файлы (0 файлов). Попробуйте пункт «Выбрать файлы» или «Диагностику загрузки фото» в Настройках.',
+      };
+      await addImportLog({
+        id: createId('log'),
+        createdAt: Date.now(),
+        kind,
+        totalSelected: 0,
+        savedEntries: 0,
+        savedPhotos: 0,
+        failedCount: 1,
+        samples: [],
+        errors: [emptyErr],
+      });
+      setRootPickedBatch({
+        nonce,
+        kind,
+        phase: 'error',
+        statusText: emptyErr.message,
+        totalPicked: 0,
+        currentIndex: 0,
+        bufferedItems: [],
+        errors: [emptyErr],
+      });
+      return;
+    }
+
+    const first = picked[0];
+    setRootPickedBatch({
+      nonce,
+      kind,
+      phase: 'reading',
+      statusText: `Получено файлов: ${picked.length}. Читаю 1/${picked.length}: ${first.name || 'фото'} (${formatBytes(first.size)}, ${first.type || 'без MIME'})`,
+      totalPicked: picked.length,
+      currentIndex: 1,
+      bufferedItems: [],
+      errors: [],
+    });
+
+    const bufferedItems: BufferedFileData[] = [];
+    const errors: ImportLogError[] = [];
+
+    for (let i = 0; i < picked.length; i++) {
+      const f = picked[i];
+      setRootPickedBatch({
+        nonce,
+        kind,
+        phase: 'reading',
+        statusText: `Получено файлов: ${picked.length}. Читаю ${i + 1}/${picked.length}: ${f.name || 'фото'} (${formatBytes(f.size)}, ${f.type || 'без MIME'})`,
+        totalPicked: picked.length,
+        currentIndex: i + 1,
+        bufferedItems: [],
+        errors: [],
+      });
+
+      try {
+        const buffered = await readFileToBufferedSource(f);
+        bufferedItems.push(buffered);
+      } catch (err) {
+        errors.push({
+          fileName: f.name || `Фото ${i + 1}`,
+          message: formatDetailedError(err),
+        });
+      }
+    }
+
+    inputEl.value = '';
+
+    if (bufferedItems.length === 0) {
+      await addImportLog({
+        id: createId('log'),
+        createdAt: Date.now(),
+        kind,
+        totalSelected: picked.length,
+        savedEntries: 0,
+        savedPhotos: 0,
+        failedCount: errors.length,
+        samples: picked.slice(0, 5).map((f) => ({
+          name: f.name || 'photo.jpg',
+          type: f.type || 'unknown',
+          size: f.size,
+        })),
+        errors,
+      });
+      setRootPickedBatch({
+        nonce,
+        kind,
+        phase: 'error',
+        statusText: errors[0]?.message || 'Не удалось прочитать выбранные файлы.',
+        totalPicked: picked.length,
+        currentIndex: picked.length,
+        bufferedItems: [],
+        errors,
+      });
+      return;
+    }
+
+    setRootPickedBatch({
+      nonce,
+      kind,
+      phase: 'ready',
+      statusText: `Прочитано: ${bufferedItems.length} из ${picked.length}`,
+      totalPicked: picked.length,
+      currentIndex: picked.length,
+      bufferedItems,
+      errors,
+    });
   };
 
   const handleShowAllEntries = useCallback(() => {
@@ -197,7 +345,6 @@ export default function App() {
     await refreshAll();
     // Сбрасываем фильтры и переключаем на Журнал -> Лента, чтобы новые работы сразу были видны
     setFilter(EMPTY_FILTER);
-    setActiveTab('journal');
     setForceFeedNonce((n) => n + 1);
 
     const dates = summary.entries.map((e) => e.date).filter(Boolean).sort();
@@ -326,28 +473,63 @@ export default function App() {
         </div>
       </header>
 
+      {/* Постоянные корневые input[type="file"] для iOS Safari Standalone PWA (всегда смонтированы, без display:none и .click()) */}
+      <input
+        id="yume-root-camera-input"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="sr-only"
+        onChange={(e) => void handleRootFileInputChange('single', e)}
+      />
+      <input
+        id="yume-root-gallery-input"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/*"
+        multiple
+        className="sr-only"
+        onChange={(e) => void handleRootFileInputChange('single', e)}
+      />
+      <input
+        id="yume-root-bulk-input"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/*"
+        multiple
+        className="sr-only"
+        onChange={(e) => void handleRootFileInputChange('bulk', e)}
+      />
+      <input
+        id="yume-root-files-any-input"
+        type="file"
+        multiple
+        className="sr-only"
+        onChange={(e) => void handleRootFileInputChange('single', e)}
+      />
+
       {/* Main Workspace */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-content-safe lg:pb-12">
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text)]">
-            {pageTitle[activeTab]}
-          </h1>
-          {activeTraditionTheme !== 'all' && (
-            <span
-              className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0"
-              style={{
-                backgroundColor: TRADITION_META[activeTraditionTheme].color,
-                color: '#070102',
-              }}
-            >
-              <TraditionFlowerBadge tradition={activeTraditionTheme} size={18} />
-              <span>{TRADITION_META[activeTraditionTheme].label}</span>
-              <span className="opacity-70" lang={TRADITION_META[activeTraditionTheme].lang}>
-                {TRADITION_META[activeTraditionTheme].nativeName}
+        {!(activeTab === 'settings' && settingsSubpage !== null) && (
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text)]">
+              {pageTitle[activeTab]}
+            </h1>
+            {activeTraditionTheme !== 'all' && (
+              <span
+                className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: TRADITION_META[activeTraditionTheme].color,
+                  color: '#070102',
+                }}
+              >
+                <TraditionFlowerBadge tradition={activeTraditionTheme} size={18} />
+                <span>{TRADITION_META[activeTraditionTheme].label}</span>
+                <span className="opacity-70" lang={TRADITION_META[activeTraditionTheme].lang}>
+                  {TRADITION_META[activeTraditionTheme].nativeName}
+                </span>
               </span>
-            </span>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {journalToast && activeTab === 'journal' && (
           <div
@@ -415,13 +597,18 @@ export default function App() {
             onViewMasterProgress={handleViewMasterProgress}
             onMastersChanged={refreshAll}
             onEntrySaved={() => void refreshAll()}
+            onOpenOfflinePacks={handleOpenOfflinePacks}
           />
         )}
 
         {activeTab === 'settings' && (
           <SettingsView
             settings={settings}
+            masters={masters}
+            subpage={settingsSubpage}
+            onChangeSubpage={setSettingsSubpage}
             onUpdateSettings={handleUpdateSettings}
+            onMastersChanged={refreshAll}
             onOpenInstallGuide={() => setInstallGuideOpen(true)}
             onDataImported={refreshAll}
             onShowAllEntries={handleShowAllEntries}
@@ -441,11 +628,15 @@ export default function App() {
         styles={INITIAL_STYLES}
         settings={settings}
         prefill={addPrefill}
+        pickedBatch={rootPickedBatch}
+        onConsumePickedBatch={() => setRootPickedBatch(null)}
         onClose={() => {
           setAddOpen(false);
           setAddPrefill(null);
+          setRootPickedBatch(null);
         }}
         onCreated={(summary) => void handleEntriesCreated(summary)}
+        onOpenJournalFeed={handleShowAllEntries}
       />
 
       {selectedEntry && (

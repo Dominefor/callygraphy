@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Camera, Check, FolderInput, Images, Square, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  CheckCircle2,
+  FileImage,
+  FolderInput,
+  Images,
+  Square,
+  X,
+} from 'lucide-react';
 import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import type {
   AddEntryPrefill,
@@ -17,7 +27,8 @@ import {
   getMaterialOptions,
   saveEntryAndMediaAtomic,
 } from '../utils/db';
-import { readPhotoDate, todayYMD } from '../utils/exif';
+import { readPhotoDateFromBuffered, todayYMD } from '../utils/exif';
+import { formatDetailedError, type BufferedFileData } from '../utils/fileInspect';
 import {
   compressImageFile,
   createId,
@@ -34,19 +45,33 @@ export interface AddEntryResultSummary {
   errors: ImportLogError[];
 }
 
+export interface RootPickedBatch {
+  nonce: number;
+  kind: 'single' | 'bulk';
+  phase: 'reading' | 'ready' | 'error';
+  statusText: string;
+  totalPicked: number;
+  currentIndex: number;
+  bufferedItems: BufferedFileData[];
+  errors: ImportLogError[];
+}
+
 interface AddEntrySheetProps {
   open: boolean;
   masters: MasterProfile[];
   styles: StyleProfile[];
   settings: AppSettings;
   prefill?: AddEntryPrefill | null;
+  pickedBatch: RootPickedBatch | null;
+  onConsumePickedBatch: () => void;
   onClose: () => void;
   onCreated: (summary: AddEntryResultSummary) => void;
+  onOpenJournalFeed: () => void;
 }
 
 interface BulkDraftItem {
   id: string;
-  file: File;
+  fileData: BufferedFileData;
   previewUrl: string;
   date: string;
   uncertain: boolean;
@@ -63,6 +88,15 @@ interface ImportProgressState {
   saved: number;
   errors: number;
   currentName: string;
+  stageLabel: string;
+}
+
+interface SavedCompletionState {
+  savedEntriesCount: number;
+  savedPhotosCount: number;
+  totalCompressedBytes: number;
+  failedCount: number;
+  errors: ImportLogError[];
 }
 
 function yieldUiFrame(): Promise<void> {
@@ -75,17 +109,22 @@ export function AddEntrySheet({
   styles,
   settings,
   prefill,
+  pickedBatch,
+  onConsumePickedBatch,
   onClose,
   onCreated,
+  onOpenJournalFeed,
 }: AddEntrySheetProps) {
-  const [mode, setMode] = useState<'menu' | 'single' | 'bulk'>('menu');
+  const [mode, setMode] = useState<'menu' | 'single' | 'bulk' | 'done'>('menu');
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState<ImportProgressState | null>(null);
+  const [liveReadStatus, setLiveReadStatus] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [failedDetails, setFailedDetails] = useState<ImportLogError[]>([]);
+  const [savedSummary, setSavedSummary] = useState<SavedCompletionState | null>(null);
 
   // Single / series draft state
-  const [files, setFiles] = useState<File[]>([]);
+  const [bufferedFiles, setBufferedFiles] = useState<BufferedFileData[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [date, setDate] = useState(todayYMD());
   const [dateUncertain, setDateUncertain] = useState(false);
@@ -106,10 +145,8 @@ export function AddEntrySheet({
   const [batchMasterId, setBatchMasterId] = useState('');
   const [batchStyleId, setBatchStyleId] = useState('');
 
-  const cameraRef = useRef<HTMLInputElement | null>(null);
-  const galleryRef = useRef<HTMLInputElement | null>(null);
-  const bulkRef = useRef<HTMLInputElement | null>(null);
   const cancelRequestedRef = useRef(false);
+  const lastAppliedBatchNonceRef = useRef<number>(0);
 
   useEffect(() => {
     if (open && prefill) {
@@ -125,6 +162,85 @@ export function AddEntrySheet({
     }
   }, [open, prefill]);
 
+  // Реагируем на файлы, выбранные через постоянные корневые <input className="sr-only">
+  useEffect(() => {
+    if (!pickedBatch) return;
+
+    if (pickedBatch.phase === 'reading') {
+      setLiveReadStatus(pickedBatch.statusText);
+      setErrorMsg(null);
+      setFailedDetails([]);
+      setSavedSummary(null);
+      return;
+    }
+
+    if (pickedBatch.nonce === lastAppliedBatchNonceRef.current) return;
+    lastAppliedBatchNonceRef.current = pickedBatch.nonce;
+    setLiveReadStatus(null);
+
+    if (pickedBatch.phase === 'error' || pickedBatch.bufferedItems.length === 0) {
+      setFailedDetails(pickedBatch.errors);
+      setErrorMsg(
+        pickedBatch.statusText ||
+          pickedBatch.errors[0]?.message ||
+          'Не удалось прочитать выбранные фотографии.'
+      );
+      onConsumePickedBatch();
+      return;
+    }
+
+    if (pickedBatch.kind === 'single') {
+      const list = pickedBatch.bufferedItems;
+      setBufferedFiles(list);
+      setPreviews((prev) => {
+        prev.forEach((u) => URL.revokeObjectURL(u));
+        return list.map((b) => URL.createObjectURL(b.blob));
+      });
+      const exif = readPhotoDateFromBuffered(list[0]);
+      setDate(exif.date);
+      setDateUncertain(exif.uncertain);
+      setFailedDetails(pickedBatch.errors);
+      setErrorMsg(
+        pickedBatch.errors.length > 0
+          ? `Часть файлов не прочиталась (${pickedBatch.errors.length} шт.). Остальные готовы к сохранению.`
+          : null
+      );
+      setSavedSummary(null);
+      setMode('single');
+    } else {
+      const items: BulkDraftItem[] = pickedBatch.bufferedItems.map((b) => {
+        const exif = readPhotoDateFromBuffered(b);
+        return {
+          id: createId('blk'),
+          fileData: b,
+          previewUrl: URL.createObjectURL(b.blob),
+          date: exif.date,
+          uncertain: exif.uncertain,
+          source: exif.source,
+          selected: true,
+          tradition: settings.defaultTraditions[0] ?? 'china',
+          masterId: '',
+          styleId: '',
+        };
+      });
+      items.sort((a, b) => a.date.localeCompare(b.date));
+      setBulkItems((prev) => {
+        prev.forEach((it) => URL.revokeObjectURL(it.previewUrl));
+        return items;
+      });
+      setFailedDetails(pickedBatch.errors);
+      setErrorMsg(
+        pickedBatch.errors.length > 0
+          ? `Часть файлов не прочиталась (${pickedBatch.errors.length} шт.).`
+          : null
+      );
+      setSavedSummary(null);
+      setMode('bulk');
+    }
+
+    onConsumePickedBatch();
+  }, [pickedBatch, settings.defaultTraditions, onConsumePickedBatch]);
+
   if (!open) return null;
 
   const materials = getMaterialOptions(settings);
@@ -133,74 +249,34 @@ export function AddEntrySheet({
   const batchMasters = masters.filter((m) => m.tradition === batchTradition);
   const batchStyles = styles.filter((s) => s.tradition === batchTradition);
 
-  const resetAndClose = () => {
-    if (saving) return;
+  const clearDraftMedia = () => {
     previews.forEach((u) => URL.revokeObjectURL(u));
     bulkItems.forEach((it) => URL.revokeObjectURL(it.previewUrl));
     setPreviews([]);
-    setFiles([]);
+    setBufferedFiles([]);
     setBulkItems([]);
-    setMode('menu');
-    setErrorMsg(null);
-    setFailedDetails([]);
-    setProgress(null);
     setMasterIds([]);
     setStyleId('');
     setMonument('');
     setNote('');
     setPrefillRefPath(undefined);
     setPrefillRefTitle(undefined);
+  };
+
+  const resetAndClose = () => {
+    if (saving) return;
+    clearDraftMedia();
+    setMode('menu');
+    setErrorMsg(null);
+    setFailedDetails([]);
+    setLiveReadStatus(null);
+    setProgress(null);
+    setSavedSummary(null);
     onClose();
   };
 
-  const handlePickSingle = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    // КРИТИЧНО для iOS Safari: копируем FileList ДО сброса e.target.value
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    if (picked.length === 0) return;
-
-    setErrorMsg(null);
-    setFailedDetails([]);
-    setFiles(picked);
-    previews.forEach((u) => URL.revokeObjectURL(u));
-    setPreviews(picked.map((f) => URL.createObjectURL(f)));
-    const exif = await readPhotoDate(picked[0]);
-    setDate(exif.date);
-    setDateUncertain(exif.uncertain);
-    setMode('single');
-  };
-
-  const handlePickBulk = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    // КРИТИЧНО для iOS Safari: копируем FileList ДО сброса e.target.value
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = '';
-    if (picked.length === 0) return;
-
-    setErrorMsg(null);
-    setFailedDetails([]);
-    const items: BulkDraftItem[] = [];
-    for (const file of picked) {
-      const exif = await readPhotoDate(file);
-      items.push({
-        id: createId('blk'),
-        file,
-        previewUrl: URL.createObjectURL(file),
-        date: exif.date,
-        uncertain: exif.uncertain,
-        source: exif.source,
-        selected: true,
-        tradition: settings.defaultTraditions[0] ?? 'china',
-        masterId: '',
-        styleId: '',
-      });
-    }
-    items.sort((a, b) => a.date.localeCompare(b.date));
-    setBulkItems(items);
-    setMode('bulk');
-  };
-
   const saveSingleEntry = async () => {
-    if (files.length === 0) {
+    if (bufferedFiles.length === 0) {
       setErrorMsg('Выберите хотя бы одну фотографию.');
       return;
     }
@@ -210,36 +286,39 @@ export function AddEntrySheet({
     setErrorMsg(null);
     setFailedDetails([]);
 
-    const total = files.length;
+    const total = bufferedFiles.length;
     const photos: PhotoItem[] = [];
     const mediaRecords: MediaRecord[] = [];
     const errors: ImportLogError[] = [];
-    const samples = files.slice(0, 5).map((f) => ({
+    const samples = bufferedFiles.slice(0, 5).map((f) => ({
       name: f.name || 'photo.jpg',
-      type: f.type || 'unknown',
+      type: f.type || f.inferredMime || 'unknown',
       size: f.size,
     }));
 
     let savedPhotos = 0;
+    let totalCompressedBytes = 0;
 
     try {
       const now = Date.now();
-      for (let i = 0; i < files.length; i++) {
+      for (let i = 0; i < bufferedFiles.length; i++) {
         if (cancelRequestedRef.current) break;
-        const f = files[i];
+        const b = bufferedFiles[i];
         setProgress({
           current: i + 1,
           total,
           saved: savedPhotos,
           errors: errors.length,
-          currentName: f.name || `Фото ${i + 1}`,
+          currentName: b.name || `Фото ${i + 1}`,
+          stageLabel: `Сжимаю ${i + 1}/${total}: ${b.name} (${formatBytes(b.size)}, ${b.type || b.inferredMime})`,
         });
         await yieldUiFrame();
 
         try {
-          const compressed = await compressImageFile(f);
+          const compressed = await compressImageFile(b);
+          totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
           const mediaId = createId('media');
-          const exif = await readPhotoDate(f);
+          const exif = readPhotoDateFromBuffered(b);
           mediaRecords.push({
             id: mediaId,
             thumbBlob: compressed.thumbBlob,
@@ -255,18 +334,18 @@ export function AddEntrySheet({
           });
           photos.push({ id: createId('photo'), mediaId, addedAt: now });
           savedPhotos++;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Не удалось обработать изображение';
-          errors.push({ fileName: f.name || `Фото ${i + 1}`, message: msg });
-        }
 
-        setProgress({
-          current: i + 1,
-          total,
-          saved: savedPhotos,
-          errors: errors.length,
-          currentName: f.name || `Фото ${i + 1}`,
-        });
+          setProgress({
+            current: i + 1,
+            total,
+            saved: savedPhotos,
+            errors: errors.length,
+            currentName: b.name || `Фото ${i + 1}`,
+            stageLabel: `Сжато: ${formatBytes(compressed.fullBlob.size)} (${compressed.width}×${compressed.height})`,
+          });
+        } catch (err) {
+          errors.push({ fileName: b.name || `Фото ${i + 1}`, message: formatDetailedError(err) });
+        }
       }
 
       if (photos.length === 0) {
@@ -285,13 +364,12 @@ export function AddEntrySheet({
         setFailedDetails(errors);
         setErrorMsg(
           cancelRequestedRef.current
-            ? 'Сохранение остановлено до сохранения фотографий.'
+            ? 'Сохранение остановлено до записи фотографий.'
             : errors[0]?.message || 'Не удалось сжать ни одну фотографию.'
         );
         return;
       }
 
-      // Если открыто через «Копировать этот памятник», подготавливаем образец ДО транзакции IndexedDB
       let referencePhotoId: string | undefined;
       if (prefillRefPath) {
         try {
@@ -343,7 +421,14 @@ export function AddEntrySheet({
         referencePhotoId,
       };
 
-      // Атомарная короткая запись entry + media и контрольное чтение
+      setProgress({
+        current: total,
+        total,
+        saved: savedPhotos,
+        errors: errors.length,
+        currentName: 'IndexedDB',
+        stageLabel: 'Сохраняю в базу IndexedDB...',
+      });
       await saveEntryAndMediaAtomic(entry, mediaRecords);
 
       await addImportLog({
@@ -359,31 +444,26 @@ export function AddEntrySheet({
         errors,
       });
 
-      onCreated({
+      const summary: AddEntryResultSummary = {
         entries: [entry],
         savedPhotos: photos.length,
         failedCount: errors.length,
         cancelled: cancelRequestedRef.current,
         errors,
-      });
+      };
+      onCreated(summary);
 
-      setSaving(false);
-      previews.forEach((u) => URL.revokeObjectURL(u));
-      setPreviews([]);
-      setFiles([]);
-      setMode('menu');
-      setErrorMsg(null);
-      setFailedDetails([]);
-      setProgress(null);
-      setMasterIds([]);
-      setStyleId('');
-      setMonument('');
-      setNote('');
-      setPrefillRefPath(undefined);
-      setPrefillRefTitle(undefined);
-      onClose();
+      clearDraftMedia();
+      setSavedSummary({
+        savedEntriesCount: 1,
+        savedPhotosCount: photos.length,
+        totalCompressedBytes,
+        failedCount: errors.length,
+        errors,
+      });
+      setMode('done');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Ошибка записи в хранилище IndexedDB';
+      const msg = formatDetailedError(err);
       const nextErrors = [...errors, { fileName: 'IndexedDB', message: msg }];
       await addImportLog({
         id: createId('log'),
@@ -434,17 +514,17 @@ export function AddEntrySheet({
 
     const total = selected.length;
     const samples = selected.slice(0, 5).map((it) => ({
-      name: it.file.name || 'photo.jpg',
-      type: it.file.type || 'unknown',
-      size: it.file.size,
+      name: it.fileData.name || 'photo.jpg',
+      type: it.fileData.type || it.fileData.inferredMime || 'unknown',
+      size: it.fileData.size,
     }));
     const errors: ImportLogError[] = [];
     const created: JournalEntry[] = [];
     let processedCount = 0;
     let savedPhotosCount = 0;
+    let totalCompressedBytes = 0;
 
     try {
-      // Группируем по дате + традиции + мастеру + стилю
       const groups = new Map<string, BulkDraftItem[]>();
       for (const item of selected) {
         const key = `${item.date}|${item.tradition}|${item.masterId}|${item.styleId}`;
@@ -469,12 +549,14 @@ export function AddEntrySheet({
             total,
             saved: savedPhotosCount,
             errors: errors.length,
-            currentName: it.file.name || `Фото ${processedCount}`,
+            currentName: it.fileData.name || `Фото ${processedCount}`,
+            stageLabel: `Сжимаю ${processedCount}/${total}: ${it.fileData.name}`,
           });
           await yieldUiFrame();
 
           try {
-            const compressed = await compressImageFile(it.file);
+            const compressed = await compressImageFile(it.fileData);
+            totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
             const mediaId = createId('media');
             mediaRecords.push({
               id: mediaId,
@@ -492,8 +574,10 @@ export function AddEntrySheet({
             photos.push({ id: createId('photo'), mediaId, addedAt: now });
             savedPhotosCount++;
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Ошибка сжатия фото';
-            errors.push({ fileName: it.file.name || `Фото ${processedCount}`, message: msg });
+            errors.push({
+              fileName: it.fileData.name || `Фото ${processedCount}`,
+              message: formatDetailedError(err),
+            });
           }
 
           setProgress({
@@ -501,11 +585,11 @@ export function AddEntrySheet({
             total,
             saved: savedPhotosCount,
             errors: errors.length,
-            currentName: it.file.name || `Фото ${processedCount}`,
+            currentName: it.fileData.name || `Фото ${processedCount}`,
+            stageLabel: `Сохраняю группу ${first.date}...`,
           });
         }
 
-        // Сохраняем группу атомарно только если есть хотя бы 1 успешно сжатое фото
         if (photos.length > 0 && mediaRecords.length > 0) {
           const entry: JournalEntry = {
             id: createId('entry'),
@@ -528,8 +612,7 @@ export function AddEntrySheet({
             await saveEntryAndMediaAtomic(entry, mediaRecords);
             created.push(entry);
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Ошибка записи группы в IndexedDB';
-            errors.push({ fileName: `Группа ${first.date}`, message: msg });
+            errors.push({ fileName: `Группа ${first.date}`, message: formatDetailedError(err) });
           }
         }
       }
@@ -555,14 +638,15 @@ export function AddEntrySheet({
           cancelled: cancelRequestedRef.current,
           errors,
         });
-        setSaving(false);
-        bulkItems.forEach((it) => URL.revokeObjectURL(it.previewUrl));
-        setBulkItems([]);
-        setMode('menu');
-        setErrorMsg(null);
-        setFailedDetails([]);
-        setProgress(null);
-        onClose();
+        clearDraftMedia();
+        setSavedSummary({
+          savedEntriesCount: created.length,
+          savedPhotosCount,
+          totalCompressedBytes,
+          failedCount: errors.length,
+          errors,
+        });
+        setMode('done');
       } else {
         setFailedDetails(errors);
         setErrorMsg(
@@ -572,7 +656,7 @@ export function AddEntrySheet({
         );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Неизвестная ошибка при импорте архива';
+      const msg = formatDetailedError(err);
       const nextErrors = [...errors, { fileName: 'Импорт', message: msg }];
       await addImportLog({
         id: createId('log'),
@@ -611,32 +695,6 @@ export function AddEntrySheet({
       aria-modal="true"
       aria-label="Добавить занятие"
     >
-      {/* Hidden file inputs: capture ТОЛЬКО на камере, НИКОГДА на галерее и архиве */}
-      <input
-        ref={cameraRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        onChange={(e) => void handlePickSingle(e)}
-      />
-      <input
-        ref={galleryRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => void handlePickSingle(e)}
-      />
-      <input
-        ref={bulkRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => void handlePickBulk(e)}
-      />
-
       <div
         className="w-full sm:max-w-xl max-h-[90vh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-nav-safe sheet-enter"
         onClick={(e) => e.stopPropagation()}
@@ -649,7 +707,9 @@ export function AddEntrySheet({
               ? 'Добавить практику'
               : mode === 'single'
               ? 'Новая запись'
-              : 'Массовый импорт архива'}
+              : mode === 'bulk'
+              ? 'Массовый импорт архива'
+              : 'Сохранено в Журнал'}
           </h2>
           <button
             type="button"
@@ -661,6 +721,16 @@ export function AddEntrySheet({
             <X size={20} />
           </button>
         </div>
+
+        {/* Живая индикация чтения файлов сразу после возврата из системного picker iOS */}
+        {liveReadStatus && (
+          <div
+            aria-live="polite"
+            className="mb-4 p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-medium text-[var(--text)]"
+          >
+            {liveReadStatus}
+          </div>
+        )}
 
         {/* Live progress bar during sequential iOS compression */}
         {saving && progress && (
@@ -692,7 +762,7 @@ export function AddEntrySheet({
               />
             </div>
             <div className="text-[11px] text-[var(--text-muted)] truncate">
-              Текущий файл: {progress.currentName}
+              {progress.stageLabel}
             </div>
           </div>
         )}
@@ -718,7 +788,7 @@ export function AddEntrySheet({
           </div>
         )}
 
-        {prefillRefTitle && (
+        {prefillRefTitle && mode !== 'done' && (
           <div className="mb-4 p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] flex items-center gap-2.5 text-xs">
             <TraditionFlowerBadge tradition={tradition} size={22} />
             <div className="min-w-0">
@@ -734,53 +804,66 @@ export function AddEntrySheet({
 
         {mode === 'menu' && (
           <div className="space-y-3">
-            <button
-              type="button"
-              onClick={() => cameraRef.current?.click()}
-              className="w-full min-h-[72px] p-4 rounded-2xl bg-[#FF4D4D] text-white flex items-center gap-4 text-left active:scale-[0.99] transition-transform"
+            {/* Нативные <label htmlFor> к постоянным root <input className="sr-only"> — без .click() и display:none! */}
+            <label
+              htmlFor="yume-root-camera-input"
+              className="w-full min-h-[70px] p-4 rounded-2xl bg-[#FF4D4D] text-white flex items-center gap-4 text-left active:scale-[0.99] transition-transform cursor-pointer"
             >
               <span className="w-11 h-11 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
                 <Camera size={22} />
               </span>
-              <div>
-                <div className="text-base font-semibold">Сфотографировать занятие</div>
-                <div className="text-xs text-white/90 mt-0.5">
+              <span className="block">
+                <span className="block text-base font-semibold">Сфотографировать занятие</span>
+                <span className="block text-xs text-white/90 mt-0.5">
                   Сжатие и быстрое сохранение в 1 тап
-                </div>
-              </div>
-            </button>
+                </span>
+              </span>
+            </label>
 
-            <button
-              type="button"
-              onClick={() => galleryRef.current?.click()}
-              className="w-full min-h-[72px] p-4 rounded-2xl bg-[var(--surface)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors"
+            <label
+              htmlFor="yume-root-gallery-input"
+              className="w-full min-h-[70px] p-4 rounded-2xl bg-[var(--surface)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
             >
               <span className="w-11 h-11 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
                 <Images size={22} className="text-[var(--yume-red-text)]" />
               </span>
-              <div>
-                <div className="text-base font-semibold">Выбрать из галереи</div>
-                <div className="text-xs text-[var(--text-muted)] mt-0.5">
+              <span className="block">
+                <span className="block text-base font-semibold">Выбрать из галереи</span>
+                <span className="block text-xs text-[var(--text-muted)] mt-0.5">
                   1 фото или серия листов в одну запись · дата EXIF
-                </div>
-              </div>
-            </button>
+                </span>
+              </span>
+            </label>
 
-            <button
-              type="button"
-              onClick={() => bulkRef.current?.click()}
-              className="w-full min-h-[72px] p-4 rounded-2xl bg-[var(--surface)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors"
+            <label
+              htmlFor="yume-root-bulk-input"
+              className="w-full min-h-[70px] p-4 rounded-2xl bg-[var(--surface)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors cursor-pointer"
             >
               <span className="w-11 h-11 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
                 <FolderInput size={22} className="text-[var(--yume-red-text)]" />
               </span>
-              <div>
-                <div className="text-base font-semibold">Массовый импорт архива</div>
-                <div className="text-xs text-[var(--text-muted)] mt-0.5">
+              <span className="block">
+                <span className="block text-base font-semibold">Массовый импорт архива</span>
+                <span className="block text-xs text-[var(--text-muted)] mt-0.5">
                   Десятки старых фото → поштучное сжатие → группировка по датам
-                </div>
-              </div>
-            </button>
+                </span>
+              </span>
+            </label>
+
+            <label
+              htmlFor="yume-root-files-any-input"
+              className="w-full min-h-[58px] p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] flex items-center gap-3.5 text-left hover:bg-[var(--surface)] transition-colors cursor-pointer"
+            >
+              <span className="w-10 h-10 rounded-xl bg-[var(--surface)] flex items-center justify-center shrink-0">
+                <FileImage size={19} className="text-[var(--text-muted)]" />
+              </span>
+              <span className="block">
+                <span className="block text-sm font-semibold">Выбрать файлы</span>
+                <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">
+                  .jpg / .png / .heic из приложения «Файлы» (запасной способ для iOS)
+                </span>
+              </span>
+            </label>
           </div>
         )}
 
@@ -795,7 +878,7 @@ export function AddEntrySheet({
                     className="w-24 h-28 rounded-xl object-cover border border-[var(--divider)]"
                   />
                   <span className="absolute bottom-1 left-1 px-1 rounded bg-black/60 text-white text-[10px] tabular-nums">
-                    {formatBytes(files[idx]?.size ?? 0)}
+                    {formatBytes(bufferedFiles[idx]?.size ?? 0)}
                   </span>
                 </div>
               ))}
@@ -1074,7 +1157,7 @@ export function AddEntrySheet({
                   >
                     <img
                       src={it.previewUrl}
-                      alt={it.file.name}
+                      alt={it.fileData.name}
                       className="w-12 h-14 rounded-lg object-cover shrink-0"
                     />
                     <div className="flex-1 min-w-0">
@@ -1088,7 +1171,7 @@ export function AddEntrySheet({
                         <TraditionFlowerBadge tradition={it.tradition} size={14} />
                         <span>{TRADITION_META[it.tradition].label}</span>
                         {mName && <span>· {mName}</span>}
-                        <span className="opacity-70">· {formatBytes(it.file.size)}</span>
+                        <span className="opacity-70">· {formatBytes(it.fileData.size)}</span>
                       </div>
                     </div>
                     <span
@@ -1121,6 +1204,47 @@ export function AddEntrySheet({
                 {saving
                   ? 'Импортирую...'
                   : `Импортировать (${bulkItems.filter((i) => i.selected).length})`}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mode === 'done' && savedSummary && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-[#F0FAF3] dark:bg-[#15281C] border border-[#2E9E5B]/35 space-y-2">
+              <div className="flex items-center gap-2 text-[#1B6E3D] dark:text-[#8EE6B0] font-semibold text-base">
+                <CheckCircle2 size={20} />
+                <span>Сохранено в базу: {savedSummary.savedEntriesCount}</span>
+              </div>
+              <p className="text-xs text-[var(--text)] leading-relaxed tabular-nums">
+                Записано фотографий: {savedSummary.savedPhotosCount} · сжато в IndexedDB:{' '}
+                {formatBytes(savedSummary.totalCompressedBytes)}
+                {savedSummary.failedCount > 0 ? ` · пропущено: ${savedSummary.failedCount}` : ''}.
+              </p>
+            </div>
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedSummary(null);
+                  setMode('menu');
+                }}
+                className="min-h-[48px] px-4 rounded-xl bg-[var(--surface)] text-sm font-medium"
+              >
+                Добавить ещё
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedSummary(null);
+                  setMode('menu');
+                  onOpenJournalFeed();
+                  onClose();
+                }}
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold"
+              >
+                Открыть в Журнале
               </button>
             </div>
           </div>

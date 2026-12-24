@@ -153,6 +153,34 @@ export function todayYMD(): string {
   return formatDateYMD(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
+export function readPhotoDateFromBuffered(buffered: {
+  buffer: ArrayBuffer;
+  lastModified?: number;
+}): ExifDateResult {
+  try {
+    const slice = buffered.buffer.slice(0, Math.min(buffered.buffer.byteLength, 131072));
+    const exifDate = extractExifDateFromBuffer(slice);
+    if (exifDate) {
+      return { date: exifDate, uncertain: false, source: 'exif' };
+    }
+  } catch {
+    // Fall through to lastModified
+  }
+
+  if (buffered.lastModified && buffered.lastModified > 0) {
+    const dt = new Date(buffered.lastModified);
+    if (!Number.isNaN(dt.getTime()) && dt.getFullYear() >= 1995) {
+      return {
+        date: formatDateYMD(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()),
+        uncertain: true,
+        source: 'lastModified',
+      };
+    }
+  }
+
+  return { date: todayYMD(), uncertain: true, source: 'today' };
+}
+
 export async function readPhotoDate(file: File): Promise<ExifDateResult> {
   try {
     // Only need the first 128 KB where EXIF APP1 resides

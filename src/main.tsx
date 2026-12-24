@@ -18,16 +18,21 @@ function installViewportZoomLock() {
     return Boolean(target.closest('[data-allow-zoom="true"]'));
   };
 
+  const isInteractiveTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('input, label, button, select, textarea, a'));
+  };
+
   const preventGesture = (e: Event) => {
-    if (!isInsideZoomable(e.target)) {
-      e.preventDefault();
-    }
+    if (isInteractiveTarget(e.target) || isInsideZoomable(e.target)) return;
+    if ('touches' in e && (e as TouchEvent).touches && (e as TouchEvent).touches.length <= 1) return;
+    e.preventDefault();
   };
 
   const preventMultiTouchMove = (e: TouchEvent) => {
-    if (e.touches.length > 1 && !isInsideZoomable(e.target)) {
-      e.preventDefault();
-    }
+    if (e.touches.length <= 1) return;
+    if (isInteractiveTarget(e.target) || isInsideZoomable(e.target)) return;
+    e.preventDefault();
   };
 
   document.addEventListener('gesturestart', preventGesture, { passive: false });

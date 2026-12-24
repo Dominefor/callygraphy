@@ -528,9 +528,39 @@ export async function clearImportLogs(): Promise<void> {
   }
 }
 
+export async function testIndexedDbMediaRoundtrip(
+  thumbBlob: Blob,
+  fullBlob: Blob
+): Promise<{ thumbBytes: number; fullBytes: number }> {
+  const db = await getDB();
+  const testId = `__diag_test_${Date.now()}`;
+  const rec: MediaRecord = {
+    id: testId,
+    thumbBlob,
+    fullBlob,
+    meta: {
+      width: 1,
+      height: 1,
+      editState: { rotate: 0, cleanInk: false, contrast: 1, brightness: 1 },
+      mimeType: fullBlob.type || 'image/jpeg',
+    },
+  };
+  await db.put('media', rec);
+  const readBack = await db.get('media', testId);
+  await db.delete('media', testId);
+  if (!readBack || readBack.fullBlob.size <= 0 || readBack.thumbBlob.size <= 0) {
+    throw new Error('Контрольное чтение из IndexedDB вернуло пустой Blob');
+  }
+  return {
+    thumbBytes: readBack.thumbBlob.size,
+    fullBytes: readBack.fullBlob.size,
+  };
+}
+
 export function formatImportLogsReport(
   logs: ImportLogEntry[],
-  breakdown?: DetailedStorageBreakdown | null
+  breakdown?: DetailedStorageBreakdown | null,
+  liveDiagnosticText?: string | null
 ): string {
   const lines: string[] = [
     `Отчёт диагностики «Мечта и тушь» · ${new Date().toLocaleString('ru-RU')}`,
@@ -548,11 +578,15 @@ export function formatImportLogsReport(
       `Оценка браузера: ${formatBytes(breakdown.estimatedUsageBytes)}${breakdown.estimatedQuotaBytes ? ` из ${formatBytes(breakdown.estimatedQuotaBytes)}` : ''}`
     );
   }
-  lines.push('', 'Последние операции импорта:');
-  if (logs.length === 0) {
+  if (liveDiagnosticText && liveDiagnosticText.trim()) {
+    lines.push('', 'Последний тест «Диагностика загрузки фото»:', liveDiagnosticText.trim());
+  }
+  const recentLogs = logs.slice(0, 10);
+  lines.push('', `Последние операции импорта (${recentLogs.length}):`);
+  if (recentLogs.length === 0) {
     lines.push('— нет записей о загрузках —');
   } else {
-    for (const log of logs) {
+    for (const log of recentLogs) {
       const dt = new Date(log.createdAt).toLocaleString('ru-RU');
       lines.push(
         `[${dt}] режим=${log.kind} выбрано=${log.totalSelected} сохр.записей=${log.savedEntries} сохр.фото=${log.savedPhotos} ошибок=${log.failedCount}${log.cancelled ? ' (остановлено)' : ''}`
