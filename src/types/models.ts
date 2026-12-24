@@ -1,0 +1,204 @@
+export type Tradition = 'china' | 'japan' | 'korea';
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type SealShape = 'square' | 'circle' | 'oval';
+export type SealStyle = 'zhuwen' | 'baiwen';
+export type MainTab = 'journal' | 'studio' | 'reference' | 'settings';
+export type StudioSubTab = 'collage' | 'animation' | 'compare';
+export type AspectFormat = '1:1' | '4:5' | '9:16' | '16:9';
+
+export type SealPasteColor = '#A82424' | '#FF4D4D' | '#852B25';
+export type SealBorderStyle = 'thin' | 'double' | 'bold';
+export type SealLayout = 'vertical' | 'horizontal';
+
+export interface SealProfile {
+  text: string;
+  shape: SealShape;
+  style: SealStyle;
+  enabledByDefault: boolean;
+  color?: SealPasteColor;
+  borderStyle?: SealBorderStyle;
+  layout?: SealLayout;
+  textured?: boolean;
+}
+
+export interface Point2D {
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+}
+
+export interface CropRect {
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  w: number; // normalized 0..1
+  h: number; // normalized 0..1
+}
+
+export interface PhotoEditState {
+  rotate: 0 | 90 | 180 | 270;
+  crop?: CropRect;
+  perspective?: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL
+  cleanInk: boolean;
+  contrast: number; // 0.6 .. 1.8 (default 1.0)
+  brightness: number; // 0.6 .. 1.5 (default 1.0)
+}
+
+export interface PhotoItem {
+  id: string;
+  mediaId: string;
+  addedAt: number;
+  caption?: string;
+}
+
+export interface MediaRecord {
+  id: string;
+  thumbBlob: Blob;
+  fullBlob: Blob;
+  meta: {
+    width: number;
+    height: number;
+    originalExifDate?: string; // YYYY-MM-DD
+    dateUncertain?: boolean;
+    editState: PhotoEditState;
+    mimeType: string;
+  };
+}
+
+export interface EntryMaterials {
+  paper?: string;
+  brush?: string;
+  ink?: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  dateUncertain?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  tradition: Tradition;
+  masterIds: string[];
+  styleId: string;
+  monument: string;
+  note: string;
+  materials: EntryMaterials;
+  favorite: boolean;
+  needsReview: boolean;
+  coverPhotoId: string;
+  photos: PhotoItem[];
+  referencePhotoId?: string; // mediaId of optional reference sheet
+}
+
+export interface MasterPrinciple {
+  kind: 'quote' | 'principle' | 'tradition';
+  text: string;
+  originalText?: string;
+  source: string;
+  note?: string;
+}
+
+export interface MasterCompareItem {
+  otherMasterId: string;
+  axis: string;
+  thisMaster: string;
+  otherMaster: string;
+}
+
+export interface MasterWorkInfo {
+  id: string;
+  title: string;
+  nativeTitle: string;
+  year: string;
+  styleId: string;
+  description: string;
+  history?: string;
+  authenticity?: string;
+  watchFor?: string[];
+  excerpt?: {
+    text: string;
+    translation: string;
+  };
+  strokeChars?: string[];
+  museum: string;
+  assetId: string;
+}
+
+export interface MasterProfile {
+  id: string;
+  name: string;
+  nativeName: string;
+  lang: 'zh-Hant' | 'ja' | 'ko';
+  tradition: Tradition;
+  era: string;
+  yearsNote?: string;
+  summary: string;
+  biography?: string[];
+  milestones?: Array<{ label: string; text: string }>;
+  features: string[];
+  differences?: Array<{ label: string; detail: string }>;
+  commonMistakes?: string[];
+  whatItDevelops?: string[];
+  comparisons?: MasterCompareItem[];
+  principles?: MasterPrinciple[];
+  keyWorks: string[];
+  works?: MasterWorkInfo[];
+  recommendedStyles: string[];
+  isCustom?: boolean;
+  referencePhotoId?: string;
+}
+
+export interface StyleProfile {
+  id: string;
+  name: string;
+  nativeName: string;
+  lang: 'zh-Hant' | 'ja' | 'ko';
+  tradition: Tradition;
+  era: string;
+  difficulty?: 'Базовый' | 'Средний' | 'Свободный';
+  summary: string;
+  strokeCharacter: string;
+  origin?: string;
+  recognizeIn3s?: string[];
+  toolsNote?: string;
+  commonMistakes?: string[];
+  starterWorks?: string[];
+  svgPathKey: string;
+  sampleChar: string;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  defaultTraditions: Tradition[];
+  seal: SealProfile;
+  onboardingDone: boolean;
+  lastBackupAt?: number;
+  customMonuments: string[];
+  customMaterials: {
+    paper: string[];
+    brush: string[];
+    ink: string[];
+  };
+  sampleEntriesLoaded?: boolean;
+}
+
+export interface StudioPrefill {
+  tab: StudioSubTab;
+  tradition?: Tradition | 'all';
+  masterIds?: string[];
+  styleId?: string;
+  entryIds?: string[];
+  comparePair?: [string, string]; // [entryIdA, entryIdB]
+}
+
+export interface AddEntryPrefill {
+  tradition: Tradition;
+  masterId?: string;
+  styleId?: string;
+  monument?: string;
+  referenceAssetPath?: string;
+  referenceWorkTitle?: string;
+}
+
+export interface PeekTarget {
+  type: 'master' | 'style';
+  id: string;
+}

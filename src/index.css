@@ -1,0 +1,310 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #FFFFFF;
+  --surface: #F6F4F4;
+  --surface-elevated: #FFFFFF;
+  --surface-2: #ECE8E8;
+  --text: #070102;
+  --text-muted: #5B5455;
+  --divider: rgba(7, 1, 2, 0.08);
+  --divider-strong: rgba(7, 1, 2, 0.14);
+
+  /* Yume brandbook core */
+  --yume-red: #FF4D4D;
+  --yume-red-light: #F87777;
+  --yume-red-text: #C82E2E;
+  --yume-ink: #070102;
+  --yume-white: #FFFFFF;
+
+  /* Direction colors */
+  --japan-accent: #F0B4BF;
+  --japan-accent-text: #070102;
+  --japan-soft: #FDF2F4;
+  --korea-accent: #43A0FF;
+  --korea-accent-text: #070102;
+  --korea-soft: #EEF6FF;
+  --china-accent: #F5BC2D;
+  --china-accent-text: #070102;
+  --china-soft: #FFF8E6;
+
+  /* Active tradition theme (defaults to center overall) */
+  --dir-accent: var(--yume-red);
+  --dir-accent-soft: #FFF1F1;
+  --dir-accent-text: #C82E2E;
+  --dir-on-accent: #FFFFFF;
+
+  --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+}
+
+.dark {
+  --bg: #110E0F;
+  --surface: #1B1718;
+  --surface-elevated: #211C1D;
+  --surface-2: #262122;
+  --text: #F4EFEF;
+  --text-muted: #B5ACAE;
+  --divider: rgba(244, 239, 239, 0.1);
+  --divider-strong: rgba(244, 239, 239, 0.18);
+
+  --yume-red: #FF6464;
+  --yume-red-light: #F99191;
+  --yume-red-text: #FF8E8E;
+
+  --japan-accent: #F0B4BF;
+  --japan-soft: #2E2124;
+  --korea-accent: #5BB0FF;
+  --korea-soft: #182534;
+  --china-accent: #F5C74B;
+  --china-soft: #2D2514;
+
+  --dir-accent: var(--yume-red);
+  --dir-accent-soft: #2C1B1C;
+  --dir-accent-text: #FF8E8E;
+  --dir-on-accent: #070102;
+}
+
+[data-tradition="japan"] {
+  --dir-accent: var(--japan-accent);
+  --dir-accent-soft: var(--japan-soft);
+  --dir-accent-text: #8C3B4C;
+  --dir-on-accent: #070102;
+}
+
+.dark[data-tradition="japan"],
+.dark [data-tradition="japan"] {
+  --dir-accent-text: #F5CAD2;
+}
+
+[data-tradition="korea"] {
+  --dir-accent: var(--korea-accent);
+  --dir-accent-soft: var(--korea-soft);
+  --dir-accent-text: #125EA8;
+  --dir-on-accent: #070102;
+}
+
+.dark[data-tradition="korea"],
+.dark [data-tradition="korea"] {
+  --dir-accent-text: #7DC0FF;
+}
+
+[data-tradition="china"] {
+  --dir-accent: var(--china-accent);
+  --dir-accent-soft: var(--china-soft);
+  --dir-accent-text: #8A6100;
+  --dir-on-accent: #070102;
+}
+
+.dark[data-tradition="china"],
+.dark [data-tradition="china"] {
+  --dir-accent-text: #F8D46E;
+}
+
+@layer base {
+  html {
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
+
+  body {
+    margin: 0;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    background-color: var(--bg);
+    color: var(--text);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    touch-action: pan-y;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  h1, h2, h3 {
+    font-weight: 600;
+    line-height: 1.08;
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    font-family: inherit;
+  }
+
+  input, select, textarea {
+    font-size: 16px;
+  }
+
+  button, a, [role="button"], [role="tab"] {
+    touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--yume-red);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    border-color: var(--yume-red);
+    box-shadow: 0 0 0 3px rgba(255, 77, 77, 0.22);
+  }
+}
+
+.pt-safe {
+  padding-top: var(--safe-top);
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(var(--safe-bottom) + 0.5rem);
+}
+
+.pb-content-safe {
+  padding-bottom: calc(var(--safe-bottom) + 7rem);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Localized CJK font stacks (zero bundle bloat) */
+:lang(ja), .font-cjk-ja {
+  font-family: 'Noto Sans JP', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', sans-serif;
+}
+
+:lang(ko), .font-cjk-ko {
+  font-family: 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Dotum', sans-serif;
+}
+
+:lang(zh-Hant), .font-cjk-zh {
+  font-family: 'Noto Sans TC', 'PingFang TC', 'Songti TC', 'PMingLiU', 'Microsoft JhengHei', sans-serif;
+}
+
+.sheet-enter {
+  animation: sheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade {
+  animation: fadeIn 0.18s ease-out;
+}
+
+@keyframes brushDraw {
+  from {
+    stroke-dashoffset: var(--brush-len, 300);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-brush-draw {
+  stroke-dasharray: var(--brush-len, 300);
+  stroke-dashoffset: var(--brush-len, 300);
+  animation: brushDraw 1.05s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-enter,
+  .animate-fade,
+  .animate-brush-draw {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Sleek thin scrollbar on desktop, hidden on narrow screens so mobile layout keeps full width */
+html, body, .thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(7, 1, 2, 0.2) transparent;
+}
+.dark html, .dark body, .dark .thin-scroll {
+  scrollbar-color: rgba(244, 239, 239, 0.24) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgba(7, 1, 2, 0.18);
+  border-radius: 999px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background-color: rgba(244, 239, 239, 0.22);
+}
+
+@media (max-width: 639px) {
+  html, body {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* Hide native scrollbar on horizontal chip rails while staying scrollable */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+}
+
+/* Custom pinch/wheel zoom container inside ImageViewerModal */
+[data-allow-zoom="true"] {
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+/* Prevent iOS Safari auto-zoom when focusing inputs styled with text-xs/text-sm on mobile */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Subtle right fade for horizontal scrolling chip rails */
+.rail-fade-mask {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Мечта и тушь — Юмэ (夢)",
+  "description": "Локальный офлайн-дневник прогресса по восточной каллиграфии (Китай, Япония, Корея) в фирменном стиле центра «Юмэ».",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

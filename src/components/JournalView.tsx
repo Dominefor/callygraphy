@@ -1,0 +1,877 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowLeftRight,
+  Film,
+  Flag,
+  Heart,
+  LayoutGrid,
+  Plus,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import type {
+  JournalEntry,
+  MasterProfile,
+  PeekTarget,
+  StudioPrefill,
+  StyleProfile,
+  Tradition,
+} from '../types/models';
+import {
+  computeMasterProgress,
+  type EntryFilter,
+  filterEntries,
+  formatDateRu,
+  formatMonthTitle,
+  formatShortDateRu,
+  getMonthKeys,
+  groupEntriesByDate,
+  pluralize,
+} from '../utils/analytics';
+import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
+import { YumePatternStrip } from './brand/YumePatternStrip';
+import { MediaThumb } from './MediaThumb';
+
+interface JournalViewProps {
+  entries: JournalEntry[];
+  masters: MasterProfile[];
+  styles: StyleProfile[];
+  filter: EntryFilter;
+  onChangeFilter: (next: EntryFilter) => void;
+  onOpenEntry: (entry: JournalEntry) => void;
+  onOpenAdd: () => void;
+  onPeek: (target: PeekTarget) => void;
+  onLaunchStudio: (prefill: StudioPrefill) => void;
+  onLoadSampleSet: () => Promise<void>;
+}
+
+const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+export function JournalView({
+  entries,
+  masters,
+  styles,
+  filter,
+  onChangeFilter,
+  onOpenEntry,
+  onOpenAdd,
+  onPeek,
+  onLaunchStudio,
+  onLoadSampleSet,
+}: JournalViewProps) {
+  const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
+  const [compareCombined, setCompareCombined] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [selectedDayEntries, setSelectedDayEntries] = useState<{ date: string; list: JournalEntry[] } | null>(null);
+  const [loadingSamples, setLoadingSamples] = useState(false);
+
+  const effectiveFilter: EntryFilter = useMemo(
+    () => ({
+      ...filter,
+      onlyFavorites: viewMode === 'favorites' ? true : filter.onlyFavorites,
+    }),
+    [filter, viewMode]
+  );
+
+  const filtered = useMemo(
+    () => filterEntries(entries, effectiveFilter),
+    [entries, effectiveFilter]
+  );
+
+  const availableMasters = useMemo(() => {
+    if (filter.traditions.length === 0) return masters;
+    return masters.filter((m) => filter.traditions.includes(m.tradition));
+  }, [masters, filter.traditions]);
+
+  const availableStyles = useMemo(() => {
+    if (filter.traditions.length === 0) return styles;
+    return styles.filter((s) => filter.traditions.includes(s.tradition));
+  }, [styles, filter.traditions]);
+
+  const singleMaster = filter.masterIds.length === 1 ? masters.find((m) => m.id === filter.masterIds[0]) : null;
+  const singleMasterProgress = useMemo(
+    () => (singleMaster ? computeMasterProgress(entries, singleMaster.id, styles) : null),
+    [entries, singleMaster, styles]
+  );
+
+  const multiMasters = useMemo(
+    () =>
+      filter.masterIds.length >= 2
+        ? filter.masterIds
+            .map((id) => masters.find((m) => m.id === id))
+            .filter((x): x is MasterProfile => Boolean(x))
+        : [],
+    [filter.masterIds, masters]
+  );
+
+  const byDate = useMemo(() => groupEntriesByDate(filtered), [filtered]);
+  const monthKeys = useMemo(() => getMonthKeys(filtered), [filtered]);
+
+  const activeFilterCount =
+    filter.traditions.length +
+    filter.masterIds.length +
+    (filter.styleId !== 'all' ? 1 : 0) +
+    (filter.monumentQuery.trim() ? 1 : 0) +
+    (filter.onlyNeedsReview ? 1 : 0);
+
+  const toggleTradition = (t: Tradition) => {
+    const next = filter.traditions.includes(t)
+      ? filter.traditions.filter((x) => x !== t)
+      : [...filter.traditions, t];
+    // Drop masters/style not belonging to newly selected traditions
+    const nextMasters =
+      next.length === 0
+        ? filter.masterIds
+        : filter.masterIds.filter((id) => {
+            const m = masters.find((x) => x.id === id);
+            return m && next.includes(m.tradition);
+          });
+    const nextStyle =
+      filter.styleId === 'all' || next.length === 0
+        ? filter.styleId
+        : styles.find((s) => s.id === filter.styleId && next.includes(s.tradition))
+        ? filter.styleId
+        : 'all';
+    onChangeFilter({ ...filter, traditions: next, masterIds: nextMasters, styleId: nextStyle });
+  };
+
+  const toggleMaster = (id: string) => {
+    const next = filter.masterIds.includes(id)
+      ? filter.masterIds.filter((x) => x !== id)
+      : [...filter.masterIds, id];
+    onChangeFilter({ ...filter, masterIds: next });
+  };
+
+  const clearFilters = () => {
+    onChangeFilter({
+      traditions: [],
+      masterIds: [],
+      styleId: 'all',
+      monumentQuery: '',
+      onlyFavorites: false,
+      onlyNeedsReview: false,
+    });
+  };
+
+  const singleTradition = filter.traditions.length === 1 ? filter.traditions[0] : 'all';
+
+  const getCoverMediaId = (entry: JournalEntry): string | undefined => {
+    const cover = entry.photos.find((p) => p.id === entry.coverPhotoId) ?? entry.photos[0];
+    return cover?.mediaId;
+  };
+
+  const handleLoadSamples = async () => {
+    setLoadingSamples(true);
+    try {
+      await onLoadSampleSet();
+    } finally {
+      setLoadingSamples(false);
+    }
+  };
+
+  const renderEntryCard = (entry: JournalEntry) => {
+    const coverMediaId = getCoverMediaId(entry);
+    const tMeta = TRADITION_META[entry.tradition];
+    const entryMasters = entry.masterIds
+      .map((id) => masters.find((m) => m.id === id))
+      .filter((x): x is MasterProfile => Boolean(x));
+    const styleObj = styles.find((s) => s.id === entry.styleId);
+
+    return (
+      <article
+        key={entry.id}
+        className="group rounded-2xl bg-[var(--surface)] overflow-hidden border border-[var(--divider)] flex flex-col"
+      >
+        <button
+          type="button"
+          onClick={() => onOpenEntry(entry)}
+          className="relative aspect-[4/5] w-full overflow-hidden bg-[var(--surface-2)] text-left block"
+        >
+          <MediaThumb
+            mediaId={coverMediaId}
+            alt={entry.monument || `Лист от ${entry.date}`}
+            className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+          />
+          <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/65 to-transparent pointer-events-none" />
+          <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 text-white">
+            <span className="text-xs font-semibold tabular-nums">{formatShortDateRu(entry.date)}</span>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium">
+              {entry.photos.length > 1 && (
+                <span className="px-1.5 py-0.5 rounded bg-black/55 tabular-nums">
+                  {entry.photos.length} л.
+                </span>
+              )}
+              {entry.referencePhotoId && (
+                <span className="px-1.5 py-0.5 rounded bg-black/55">Образец</span>
+              )}
+            </div>
+          </div>
+          {(entry.favorite || entry.needsReview) && (
+            <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+              {entry.favorite && (
+                <span className="w-7 h-7 rounded-full bg-[#FF4D4D] text-white flex items-center justify-center">
+                  <Heart size={13} fill="currentColor" />
+                </span>
+              )}
+              {entry.needsReview && (
+                <span className="w-7 h-7 rounded-full bg-[#F5BC2D] text-[#070102] flex items-center justify-center">
+                  <Flag size={13} fill="currentColor" />
+                </span>
+              )}
+            </div>
+          )}
+        </button>
+
+        <div className="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <TraditionFlowerBadge tradition={entry.tradition} size={20} />
+              <button
+                type="button"
+                onClick={() => onOpenEntry(entry)}
+                className="text-sm font-semibold text-[var(--text)] truncate text-left hover:underline"
+              >
+                {entry.monument || `${tMeta.label} · ${formatShortDateRu(entry.date)}`}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--text-muted)]">
+              {entryMasters.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onPeek({ type: 'master', id: m.id })}
+                  className="text-[var(--dir-accent-text)] font-medium hover:underline"
+                >
+                  {m.name}
+                </button>
+              ))}
+              {entryMasters.length > 0 && styleObj && <span aria-hidden="true">·</span>}
+              {styleObj && (
+                <button
+                  type="button"
+                  onClick={() => onPeek({ type: 'style', id: styleObj.id })}
+                  className="hover:text-[var(--text)] hover:underline"
+                >
+                  {styleObj.name}
+                </button>
+              )}
+              {entryMasters.length === 0 && !styleObj && <span>{tMeta.label}</span>}
+            </div>
+          </div>
+
+          {entry.note && (
+            <p className="text-xs text-[var(--text-muted)] line-clamp-2 leading-relaxed">
+              {entry.note}
+            </p>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const renderCalendarMonth = (ym: string) => {
+    const [year, month] = ym.split('-').map(Number);
+    const firstDay = new Date(year, month - 1, 1);
+    // Monday-first weekday index (0..6)
+    const offset = (firstDay.getDay() + 6) % 7;
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const cells: Array<number | null> = [];
+    for (let i = 0; i < offset; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+
+    return (
+      <section key={ym} className="space-y-3">
+        <h2 className="text-lg font-semibold text-[var(--text)]">{formatMonthTitle(ym)}</h2>
+        <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-[var(--text-muted)]">
+          {WEEKDAYS.map((w) => (
+            <div key={w} className="py-1 font-medium">
+              {w}
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-7 gap-1.5">
+          {cells.map((day, idx) => {
+            if (day === null) return <div key={`empty-${idx}`} />;
+            const ymd = `${ym}-${String(day).padStart(2, '0')}`;
+            const dayList = byDate.get(ymd) ?? [];
+            const hasEntries = dayList.length > 0;
+            const totalPhotos = dayList.reduce((s, e) => s + Math.max(1, e.photos.length), 0);
+            const hasReview = dayList.some((e) => e.needsReview);
+            const cover = hasEntries ? getCoverMediaId(dayList[0]) : undefined;
+
+            return (
+              <button
+                key={ymd}
+                type="button"
+                disabled={!hasEntries}
+                onClick={() => {
+                  if (dayList.length === 1) onOpenEntry(dayList[0]);
+                  else setSelectedDayEntries({ date: ymd, list: dayList });
+                }}
+                aria-label={
+                  hasEntries
+                    ? `${formatDateRu(ymd)}: ${dayList.length} ${pluralize(dayList.length, 'запись', 'записи', 'записей')}`
+                    : `${formatDateRu(ymd)}: нет записей`
+                }
+                className={`relative aspect-square rounded-xl overflow-hidden flex items-center justify-center tabular-nums text-xs font-medium transition-transform ${
+                  hasEntries
+                    ? 'bg-[var(--surface-2)] active:scale-95 ring-1 ring-[var(--divider-strong)]'
+                    : 'bg-[var(--surface)] text-[var(--text-muted)] cursor-default'
+                }`}
+              >
+                {hasEntries ? (
+                  <>
+                    <MediaThumb mediaId={cover} alt="" className="w-full h-full object-cover" />
+                    <span className="absolute inset-0 bg-black/22" />
+                    <span className="absolute top-1 left-1 px-1 rounded bg-black/65 text-[10px] font-semibold text-white leading-tight">
+                      {day}
+                    </span>
+                    {totalPhotos > 1 && (
+                      <span className="absolute bottom-1 right-1 px-1 rounded bg-black/70 text-white text-[10px] font-semibold leading-tight">
+                        {totalPhotos}
+                      </span>
+                    )}
+                    {hasReview && (
+                      <span
+                        className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#F5BC2D] ring-1 ring-black/40"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                ) : (
+                  day
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <div className="space-y-5 pb-4 sm:pb-6">
+      {/* Segmented switcher + review + filter toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div
+          className="w-full sm:w-auto grid grid-cols-3 gap-1 p-1 bg-[var(--surface)] rounded-xl"
+          role="tablist"
+          aria-label="Режим просмотра журнала"
+        >
+          {(
+            [
+              { id: 'calendar', label: 'Календарь' },
+              { id: 'feed', label: 'Лента' },
+              { id: 'favorites', label: 'Избранное' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={viewMode === t.id}
+              onClick={() => setViewMode(t.id)}
+              className={`min-h-[40px] px-2 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap text-center ${
+                viewMode === t.id
+                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onChangeFilter({ ...filter, onlyNeedsReview: !filter.onlyNeedsReview })}
+            aria-pressed={filter.onlyNeedsReview}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              filter.onlyNeedsReview
+                ? 'bg-[#F5BC2D] text-[#070102]'
+                : 'bg-[var(--surface)] text-[var(--text)]'
+            }`}
+          >
+            <Flag size={14} />
+            К разбору
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            aria-expanded={showFilters}
+            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              showFilters || activeFilterCount > 0
+                ? 'bg-[var(--text)] text-[var(--bg)]'
+                : 'bg-[var(--surface)] text-[var(--text)]'
+            }`}
+          >
+            Фильтр{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+          </button>
+        </div>
+      </div>
+
+      {/* Quick tradition switcher rail (1 tap changes direction theme!) */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        <button
+          type="button"
+          onClick={() => onChangeFilter({ ...filter, traditions: [], masterIds: [], styleId: 'all' })}
+          className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+            filter.traditions.length === 0
+              ? 'bg-[#FF4D4D] text-white'
+              : 'bg-[var(--surface)] text-[var(--text)]'
+          }`}
+        >
+          Все традиции
+        </button>
+        {TRADITIONS_ORDER.map((t) => {
+          const active = filter.traditions.includes(t);
+          const meta = TRADITION_META[t];
+          return (
+            <button
+              key={t}
+              type="button"
+              onClick={() => toggleTradition(t)}
+              aria-pressed={active}
+              style={active ? { backgroundColor: meta.color, color: '#070102' } : undefined}
+              className={`min-h-[40px] pl-2 pr-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+                active ? '' : 'bg-[var(--surface)] text-[var(--text)]'
+              }`}
+            >
+              <TraditionFlowerBadge tradition={t} size={22} />
+              {meta.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Quick master pills with right fade gradient & «Все мастера» chip */}
+      <div className="relative">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pr-8 rail-fade-mask">
+          <button
+            type="button"
+            onClick={() => onChangeFilter({ ...filter, masterIds: [] })}
+            aria-pressed={filter.masterIds.length === 0}
+            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors border ${
+              filter.masterIds.length === 0
+                ? 'bg-[var(--text)] text-[var(--bg)] border-transparent'
+                : 'bg-[var(--surface)] text-[var(--text)] border-transparent'
+            }`}
+          >
+            Все мастера{filter.masterIds.length > 0 ? ` (${filter.masterIds.length})` : ''}
+          </button>
+          {availableMasters.map((m) => {
+            const active = filter.masterIds.includes(m.id);
+            const mMeta = TRADITION_META[m.tradition];
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => toggleMaster(m.id)}
+                aria-pressed={active}
+                style={active ? { backgroundColor: mMeta.color, color: '#070102' } : undefined}
+                className={`min-h-[38px] px-3 rounded-xl text-xs whitespace-nowrap shrink-0 transition-colors border ${
+                  active
+                    ? 'border-transparent font-semibold'
+                    : 'bg-[var(--bg)] text-[var(--text)] border-[var(--divider-strong)] hover:bg-[var(--surface)] font-medium'
+                }`}
+              >
+                {m.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Expanded style + monument filter panel */}
+      {showFilters && (
+        <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] space-y-3 animate-fade">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-xs text-[var(--text-muted)]">Стиль / почерк</span>
+              <select
+                value={filter.styleId}
+                onChange={(e) => onChangeFilter({ ...filter, styleId: e.target.value })}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm text-[var(--text)]"
+              >
+                <option value="all">Все стили</option>
+                {availableStyles.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.nativeName})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-xs text-[var(--text-muted)]">Памятник / иероглиф / заметка</span>
+              <div className="relative">
+                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  value={filter.monumentQuery}
+                  onChange={(e) => onChangeFilter({ ...filter, monumentQuery: e.target.value })}
+                  placeholder="Поиск, например Ланьтин или 永"
+                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm text-[var(--text)]"
+                />
+              </div>
+            </label>
+          </div>
+
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] text-xs font-medium inline-flex items-center gap-1.5"
+            >
+              <X size={14} />
+              Сбросить все фильтры
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 1-Master Progress Card — строгая палитра направления мастера (Китай никогда не розовый!) */}
+      {singleMaster && singleMasterProgress && (() => {
+        const mMeta = TRADITION_META[singleMaster.tradition];
+        const cardTint =
+          singleMaster.tradition === 'china'
+            ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/50 dark:border-[#F5BC2D]/35'
+            : singleMaster.tradition === 'japan'
+            ? 'bg-[#FDF2F4] dark:bg-[#2E2124] border-[#F0B4BF]/60 dark:border-[#F0B4BF]/35'
+            : 'bg-[#EEF6FF] dark:bg-[#182534] border-[#43A0FF]/50 dark:border-[#43A0FF]/35';
+        return (
+          <section
+            data-tradition={singleMaster.tradition}
+            className={`p-5 rounded-3xl border space-y-4 animate-fade ${cardTint}`}
+            aria-label={`Прогресс по мастеру ${singleMaster.name}`}
+          >
+            <div className="flex items-start gap-3.5">
+              <TraditionFlowerBadge tradition={singleMaster.tradition} size={46} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold leading-tight"
+                    style={{ backgroundColor: mMeta.color, color: '#070102' }}
+                  >
+                    {mMeta.label}
+                  </span>
+                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                    Прогресс по мастеру
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-2.5 flex-wrap mt-1">
+                  <h2 className="text-xl font-semibold text-[var(--text)]">{singleMaster.name}</h2>
+                  <span className="text-lg text-[var(--text-muted)]" lang={singleMaster.lang}>
+                    {singleMaster.nativeName}
+                  </span>
+                </div>
+                <div className="text-xs text-[var(--text-muted)] mt-0.5 tabular-nums">
+                  {singleMasterProgress.photoCount}{' '}
+                  {pluralize(singleMasterProgress.photoCount, 'лист', 'листа', 'листов')} ·{' '}
+                  {singleMasterProgress.entryCount}{' '}
+                  {pluralize(singleMasterProgress.entryCount, 'запись', 'записи', 'записей')}
+                  {singleMasterProgress.firstDate && singleMasterProgress.lastDate && (
+                    <>
+                      {' '}
+                      · {formatShortDateRu(singleMasterProgress.firstDate)} —{' '}
+                      {formatShortDateRu(singleMasterProgress.lastDate)}
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {singleMasterProgress.styleBreakdown.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-xs text-[var(--text-muted)]">Почерки</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium tabular-nums text-[var(--text)]">
+                  {singleMasterProgress.styleBreakdown.map((sb) => (
+                    <span key={sb.styleId}>
+                      {sb.styleName} · {sb.count} ({sb.percent}%)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {singleMasterProgress.chronologicalEntries.length > 0 && (
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 rail-fade-mask pr-6">
+                {singleMasterProgress.chronologicalEntries.map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => onOpenEntry(e)}
+                    className="shrink-0 w-20 space-y-1 text-left"
+                  >
+                    <div className="w-20 h-24 rounded-xl overflow-hidden bg-[var(--bg)]">
+                      <MediaThumb mediaId={getCoverMediaId(e)} alt="" className="w-full h-full object-cover" />
+                    </div>
+                    <div className="text-[10px] font-medium text-[var(--text-muted)] tabular-nums text-center">
+                      {formatShortDateRu(e.date)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Аккуратная сетка 2×2: Справка + Коллаж / Анимация + Было / Стало */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onPeek({ type: 'master', id: singleMaster.id })}
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                Справка
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchStudio({
+                    tab: 'collage',
+                    tradition: singleMaster.tradition,
+                    masterIds: [singleMaster.id],
+                  })
+                }
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <LayoutGrid size={15} />
+                Коллаж
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchStudio({
+                    tab: 'animation',
+                    tradition: singleMaster.tradition,
+                    masterIds: [singleMaster.id],
+                  })
+                }
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Film size={15} />
+                Анимация
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const list = singleMasterProgress.chronologicalEntries;
+                  onLaunchStudio({
+                    tab: 'compare',
+                    tradition: singleMaster.tradition,
+                    masterIds: [singleMaster.id],
+                    comparePair:
+                      list.length >= 2 ? [list[0].id, list[list.length - 1].id] : undefined,
+                  });
+                }}
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <ArrowLeftRight size={15} />
+                Было / Стало
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* 2+ Masters Comparison Card */}
+      {multiMasters.length >= 2 && (
+        <section
+          className="p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-4 animate-fade"
+          aria-label="Сравнение выбранных мастеров"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">
+                Совместный прогресс ({multiMasters.length})
+              </h2>
+              <p className="text-xs text-[var(--text-muted)] tabular-nums mt-0.5">
+                {filtered.length} {pluralize(filtered.length, 'запись', 'записи', 'записей')} по выбранным мастерам
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCompareCombined((v) => !v)}
+                className="min-h-[40px] px-3 rounded-xl bg-[var(--bg)] text-xs font-semibold"
+              >
+                {compareCombined ? 'Раздельные дорожки' : 'Общий таймлайн'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchStudio({
+                    tab: 'collage',
+                    masterIds: filter.masterIds,
+                    tradition: singleTradition,
+                  })
+                }
+                className="min-h-[40px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold"
+              >
+                Коллаж
+              </button>
+            </div>
+          </div>
+
+          {!compareCombined && (
+            <div className="space-y-4">
+              {multiMasters.map((m) => {
+                const summary = computeMasterProgress(entries, m.id, styles);
+                return (
+                  <div key={m.id} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <TraditionFlowerBadge tradition={m.tradition} size={20} />
+                        <span>{m.name}</span>
+                      </div>
+                      <span className="text-[var(--text-muted)] tabular-nums">
+                        {summary.photoCount} {pluralize(summary.photoCount, 'лист', 'листа', 'листов')}
+                      </span>
+                    </div>
+                    {summary.chronologicalEntries.length > 0 ? (
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        {summary.chronologicalEntries.map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onClick={() => onOpenEntry(e)}
+                            className="shrink-0 w-20 space-y-1 text-left"
+                          >
+                            <div className="w-20 h-24 rounded-xl overflow-hidden bg-[var(--bg)]">
+                              <MediaThumb mediaId={getCoverMediaId(e)} alt="" className="w-full h-full object-cover" />
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] tabular-nums text-center">
+                              {formatShortDateRu(e.date)}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-[var(--text-muted)] py-2">Пока нет работ</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Main Content Area */}
+      {entries.length === 0 ? (
+        <div className="py-10 px-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center text-center gap-5">
+          <YumePatternStrip tradition={singleTradition} compact />
+          <div className="space-y-2 max-w-md">
+            <h2 className="text-xl font-semibold text-[var(--text)]">
+              Дневник готов к первому листу
+            </h2>
+            <p className="text-sm text-[var(--text-muted)] leading-relaxed">
+              Сфотографируйте сегодняшнее занятие, выберите серию из галереи или загрузите сразу весь архив прошлых практик. Всё хранится локально на устройстве.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenAdd}
+              className="min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-2"
+            >
+              <Plus size={18} />
+              Добавить первую работу
+            </button>
+            <button
+              type="button"
+              disabled={loadingSamples}
+              onClick={() => void handleLoadSamples()}
+              className="min-h-[48px] px-4 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] text-sm font-medium inline-flex items-center gap-2"
+            >
+              <Sparkles size={16} />
+              {loadingSamples ? 'Создаю пример...' : 'Попробовать на примере'}
+            </button>
+          </div>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="py-12 px-5 rounded-3xl bg-[var(--surface)] text-center space-y-3">
+          <div className="text-base font-semibold">По выбранным фильтрам записей нет</div>
+          <p className="text-sm text-[var(--text-muted)]">
+            Измените параметры фильтра или добавьте новое занятие.
+          </p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="min-h-[44px] px-4 rounded-xl bg-[var(--text)] text-[var(--bg)] text-sm font-medium"
+          >
+            Сбросить фильтры
+          </button>
+        </div>
+      ) : viewMode === 'calendar' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+          {monthKeys.map((ym) => renderCalendarMonth(ym))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {filtered.map((entry) => renderEntryCard(entry))}
+        </div>
+      )}
+
+      {/* Multi-entry day picker modal */}
+      {selectedDayEntries && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSelectedDayEntries(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full sm:max-w-md bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl p-5 pb-nav-safe space-y-3 sheet-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold tabular-nums">
+                {formatDateRu(selectedDayEntries.date)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelectedDayEntries(null)}
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+                aria-label="Закрыть список дня"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="space-y-2">
+              {selectedDayEntries.list.map((e) => (
+                <button
+                  key={e.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDayEntries(null);
+                    onOpenEntry(e);
+                  }}
+                  className="w-full p-2.5 rounded-2xl bg-[var(--surface)] flex items-center gap-3 text-left"
+                >
+                  <MediaThumb
+                    mediaId={getCoverMediaId(e)}
+                    alt=""
+                    className="w-12 h-14 rounded-lg shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold truncate">
+                      {e.monument || TRADITION_META[e.tradition].label}
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      {e.photos.length} {pluralize(e.photos.length, 'лист', 'листа', 'листов')}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,747 @@
+import { useRef, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  Heart,
+  ImagePlus,
+  Maximize2,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { useMediaRecord } from '../hooks/useMediaUrl';
+import type {
+  AppSettings,
+  JournalEntry,
+  MasterProfile,
+  PeekTarget,
+  PhotoEditState,
+  StyleProfile,
+  Tradition,
+} from '../types/models';
+import { deleteEntry, getMaterialOptions, saveEntry, saveMedia } from '../utils/db';
+import { compressImageFile, createId, DEFAULT_EDIT_STATE } from '../utils/image';
+import { formatDateRu } from '../utils/analytics';
+import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
+import { FrameEditorModal } from './FrameEditorModal';
+import { ImageViewerModal } from './ImageViewerModal';
+import { MediaThumb } from './MediaThumb';
+
+interface EntryDetailModalProps {
+  entry: JournalEntry;
+  masters: MasterProfile[];
+  styles: StyleProfile[];
+  settings: AppSettings;
+  onClose: () => void;
+  onUpdated: (entry: JournalEntry) => void;
+  onDeleted: (entryId: string) => void;
+  onPeek: (target: PeekTarget) => void;
+  onComparePair: (entryId: string) => void;
+}
+
+export function EntryDetailModal({
+  entry,
+  masters,
+  styles,
+  settings,
+  onClose,
+  onUpdated,
+  onDeleted,
+  onPeek,
+  onComparePair,
+}: EntryDetailModalProps) {
+  const [photoIdx, setPhotoIdx] = useState(() =>
+    Math.max(0, entry.photos.findIndex((p) => p.id === entry.coverPhotoId))
+  );
+  const [viewMode, setViewMode] = useState<'work' | 'ref' | 'slider'>('work');
+  const [splitPos, setSplitPos] = useState(50);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [viewerTarget, setViewerTarget] = useState<{
+    mediaId: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const refInputRef = useRef<HTMLInputElement | null>(null);
+  const extraPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activePhoto = entry.photos[photoIdx] ?? entry.photos[0];
+  const activeMedia = useMediaRecord(activePhoto?.mediaId, refreshKey);
+  const materials = getMaterialOptions(settings);
+  const meta = TRADITION_META[entry.tradition];
+  const visibleMasters = masters.filter((m) => m.tradition === entry.tradition);
+  const visibleStyles = styles.filter((s) => s.tradition === entry.tradition);
+
+  const patchEntry = async (patch: Partial<JournalEntry>) => {
+    const next: JournalEntry = { ...entry, ...patch, updatedAt: Date.now() };
+    await saveEntry(next);
+    onUpdated(next);
+  };
+
+  const handleToggleCleanInk = async () => {
+    if (!activeMedia) return;
+    const nextState: PhotoEditState = {
+      ...DEFAULT_EDIT_STATE,
+      ...activeMedia.meta.editState,
+      cleanInk: !activeMedia.meta.editState.cleanInk,
+    };
+    await saveMedia({
+      ...activeMedia,
+      meta: { ...activeMedia.meta, editState: nextState },
+    });
+    setRefreshKey((k) => k + 1);
+  };
+
+  const handleSaveFrameEdit = async (nextState: PhotoEditState) => {
+    if (!activeMedia) return;
+    await saveMedia({
+      ...activeMedia,
+      meta: { ...activeMedia.meta, editState: nextState },
+    });
+    setRefreshKey((k) => k + 1);
+  };
+
+  const handleUploadReference = async (list: FileList | null) => {
+    if (!list || !list[0]) return;
+    const compressed = await compressImageFile(list[0]);
+    const mediaId = createId('ref');
+    await saveMedia({
+      id: mediaId,
+      thumbBlob: compressed.thumbBlob,
+      fullBlob: compressed.fullBlob,
+      meta: {
+        width: compressed.width,
+        height: compressed.height,
+        editState: { ...DEFAULT_EDIT_STATE },
+        mimeType: 'image/jpeg',
+      },
+    });
+    await patchEntry({ referencePhotoId: mediaId });
+    setViewMode('ref');
+  };
+
+  const handleAddMorePhotos = async (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const added = [];
+    const now = Date.now();
+    for (const file of Array.from(list)) {
+      const compressed = await compressImageFile(file);
+      const mediaId = createId('media');
+      await saveMedia({
+        id: mediaId,
+        thumbBlob: compressed.thumbBlob,
+        fullBlob: compressed.fullBlob,
+        meta: {
+          width: compressed.width,
+          height: compressed.height,
+          editState: { ...DEFAULT_EDIT_STATE },
+          mimeType: 'image/jpeg',
+        },
+      });
+      added.push({ id: createId('photo'), mediaId, addedAt: now });
+    }
+    const nextPhotos = [...entry.photos, ...added];
+    await patchEntry({ photos: nextPhotos });
+    setPhotoIdx(nextPhotos.length - 1);
+  };
+
+  const handleDelete = async () => {
+    await deleteEntry(entry.id);
+    onDeleted(entry.id);
+    onClose();
+  };
+
+  const styleObj = styles.find((s) => s.id === entry.styleId);
+  const entryMasters = entry.masterIds
+    .map((id) => masters.find((m) => m.id === id))
+    .filter((x): x is MasterProfile => Boolean(x));
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[var(--bg)] text-[var(--text)] overflow-y-auto pt-safe pb-nav-safe"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Запись от ${formatDateRu(entry.date)}`}
+    >
+      <input
+        ref={refInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => void handleUploadReference(e.target.files)}
+      />
+      <input
+        ref={extraPhotoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => void handleAddMorePhotos(e.target.files)}
+      />
+
+      {/* Sticky header */}
+      <div className="sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-3 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)]">
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+          aria-label="Вернуться в журнал"
+        >
+          <ChevronLeft size={22} />
+        </button>
+
+        <div className="min-w-0 text-center">
+          <div className="text-sm font-semibold tabular-nums truncate">
+            {formatDateRu(entry.date)}
+          </div>
+          <div className="text-xs text-[var(--text-muted)]">
+            {meta.label}
+            {entry.photos.length > 1 ? ` · лист ${photoIdx + 1} из ${entry.photos.length}` : ''}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void patchEntry({ favorite: !entry.favorite })}
+            aria-label={entry.favorite ? 'Убрать из избранного' : 'В избранное'}
+            aria-pressed={entry.favorite}
+            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
+              entry.favorite
+                ? 'bg-[#FF4D4D] text-white'
+                : 'bg-[var(--surface)] text-[var(--text)]'
+            }`}
+          >
+            <Heart size={19} fill={entry.favorite ? 'currentColor' : 'none'} />
+          </button>
+          <button
+            type="button"
+            onClick={() => void patchEntry({ needsReview: !entry.needsReview })}
+            aria-label={entry.needsReview ? 'Снять отметку «К разбору»' : 'Разобрать на уроке'}
+            aria-pressed={entry.needsReview}
+            className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
+              entry.needsReview
+                ? 'bg-[#F5BC2D] text-[#070102]'
+                : 'bg-[var(--surface)] text-[var(--text)]'
+            }`}
+          >
+            <Flag size={18} fill={entry.needsReview ? 'currentColor' : 'none'} />
+          </button>
+        </div>
+      </div>
+
+      <div className="max-w-5xl mx-auto px-4 py-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: photo viewer */}
+        <div className="lg:col-span-7 space-y-3">
+          {/* View mode tabs */}
+          <div className="flex items-center gap-1 p-1 bg-[var(--surface)] rounded-xl">
+            <button
+              type="button"
+              onClick={() => setViewMode('work')}
+              className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'work'
+                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              Моя работа
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!entry.referencePhotoId) refInputRef.current?.click();
+                else setViewMode('ref');
+              }}
+              className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'ref'
+                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {entry.referencePhotoId ? 'Образец' : '+ Образец'}
+            </button>
+            {entry.referencePhotoId && (
+              <button
+                type="button"
+                onClick={() => setViewMode('slider')}
+                className={`flex-1 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  viewMode === 'slider'
+                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                Шторка
+              </button>
+            )}
+          </div>
+
+          {/* Image canvas area */}
+          <div className="relative rounded-2xl overflow-hidden bg-[var(--surface)] aspect-[4/5] max-h-[65vh] mx-auto w-full flex items-center justify-center">
+            {viewMode === 'work' && activePhoto && (
+              <button
+                type="button"
+                onClick={() =>
+                  setViewerTarget({
+                    mediaId: activePhoto.mediaId,
+                    title: entry.monument || 'Лист каллиграфии',
+                    subtitle: `${formatDateRu(entry.date)} · ${meta.label}`,
+                  })
+                }
+                aria-label="Открыть фото на весь экран с масштабированием"
+                className="relative w-full h-full cursor-zoom-in"
+              >
+                <MediaThumb
+                  mediaId={activePhoto.mediaId}
+                  variant="full"
+                  refreshKey={refreshKey}
+                  alt={entry.monument || 'Лист каллиграфии'}
+                  className="w-full h-full object-contain bg-[var(--surface)]"
+                />
+                <span
+                  className="absolute bottom-2.5 right-2.5 w-8 h-8 rounded-lg bg-black/55 text-white flex items-center justify-center backdrop-blur-[2px]"
+                  aria-hidden="true"
+                >
+                  <Maximize2 size={14} />
+                </span>
+              </button>
+            )}
+
+            {viewMode === 'ref' && entry.referencePhotoId && (
+              <button
+                type="button"
+                onClick={() =>
+                  setViewerTarget({
+                    mediaId: entry.referencePhotoId!,
+                    title: entry.monument ? `Образец: ${entry.monument}` : 'Оригинальный образец',
+                    subtitle: meta.label,
+                  })
+                }
+                aria-label="Открыть образец на весь экран с масштабированием"
+                className="relative w-full h-full cursor-zoom-in"
+              >
+                <MediaThumb
+                  mediaId={entry.referencePhotoId}
+                  variant="full"
+                  alt="Оригинальный образец"
+                  className="w-full h-full object-contain bg-[var(--surface)]"
+                />
+                <span
+                  className="absolute bottom-2.5 right-2.5 w-8 h-8 rounded-lg bg-black/55 text-white flex items-center justify-center backdrop-blur-[2px]"
+                  aria-hidden="true"
+                >
+                  <Maximize2 size={14} />
+                </span>
+              </button>
+            )}
+
+            {viewMode === 'slider' && activePhoto && entry.referencePhotoId && (
+              <div className="relative w-full h-full select-none">
+                <MediaThumb
+                  mediaId={entry.referencePhotoId}
+                  variant="full"
+                  alt="Образец"
+                  className="absolute inset-0 w-full h-full object-contain bg-[var(--surface)]"
+                />
+                <div
+                  className="absolute inset-0 overflow-hidden"
+                  style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
+                >
+                  <MediaThumb
+                    mediaId={activePhoto.mediaId}
+                    variant="full"
+                    refreshKey={refreshKey}
+                    alt="Моя работа"
+                    className="w-full h-full object-contain bg-[var(--surface)]"
+                  />
+                </div>
+                <div
+                  className="absolute top-0 bottom-0 w-0.5 bg-[#FF4D4D] pointer-events-none"
+                  style={{ left: `${splitPos}%` }}
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={splitPos}
+                  onChange={(e) => setSplitPos(Number(e.target.value))}
+                  aria-label="Шторка сравнения работы и образца"
+                  className="absolute inset-x-0 bottom-4 mx-auto w-[80%] accent-[#FF4D4D] touch-none"
+                />
+              </div>
+            )}
+
+            {viewMode === 'work' && entry.photos.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Предыдущий лист"
+                  onClick={() => setPhotoIdx((i) => (i - 1 + entry.photos.length) % entry.photos.length)}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/45 text-white flex items-center justify-center"
+                >
+                  <ChevronLeft size={20} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Следующий лист"
+                  onClick={() => setPhotoIdx((i) => (i + 1) % entry.photos.length)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/45 text-white flex items-center justify-center"
+                >
+                  <ChevronRight size={20} />
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Series thumbnail strip */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {entry.photos.map((p, idx) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setPhotoIdx(idx);
+                  setViewMode('work');
+                }}
+                className={`relative w-14 h-16 rounded-xl overflow-hidden shrink-0 border-2 transition-colors ${
+                  idx === photoIdx ? 'border-[#FF4D4D]' : 'border-transparent opacity-75'
+                }`}
+              >
+                <MediaThumb mediaId={p.mediaId} alt={`Лист ${idx + 1}`} refreshKey={refreshKey} className="w-full h-full" />
+                {entry.coverPhotoId === p.id && (
+                  <span className="absolute bottom-0.5 inset-x-0.5 text-[9px] font-semibold text-center bg-black/65 text-white rounded">
+                    Обл.
+                  </span>
+                )}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => extraPhotoInputRef.current?.click()}
+              className="w-14 h-16 rounded-xl bg-[var(--surface)] border border-dashed border-[var(--divider-strong)] flex flex-col items-center justify-center gap-0.5 text-[var(--text-muted)] shrink-0"
+              aria-label="Добавить ещё лист в серию"
+            >
+              <ImagePlus size={18} />
+              <span className="text-[10px]">Лист</span>
+            </button>
+          </div>
+
+          {/* Image actions */}
+          <div className="flex flex-wrap gap-2">
+            {viewMode === 'work' && activePhoto && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleCleanInk()}
+                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                    activeMedia?.meta.editState.cleanInk
+                      ? 'bg-[#F5BC2D] text-[#070102]'
+                      : 'bg-[var(--surface)] text-[var(--text)]'
+                  }`}
+                >
+                  <Sparkles size={16} />
+                  Чистая тушь
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(true)}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <SlidersHorizontal size={16} />
+                  Поворот и перспектива
+                </button>
+                {entry.photos.length > 1 && entry.coverPhotoId !== activePhoto.id && (
+                  <button
+                    type="button"
+                    onClick={() => void patchEntry({ coverPhotoId: activePhoto.id })}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+                  >
+                    Сделать обложкой
+                  </button>
+                )}
+              </>
+            )}
+            {entry.referencePhotoId && (
+              <button
+                type="button"
+                onClick={() => refInputRef.current?.click()}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+              >
+                Заменить образец
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onComparePair(entry.id)}
+              className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+            >
+              Сравнить в Студии
+            </button>
+          </div>
+        </div>
+
+        {/* Right: metadata & notes */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="flex items-start gap-3">
+            <TraditionFlowerBadge tradition={entry.tradition} size={44} />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xl font-semibold text-[var(--text)]">
+                {entry.monument || 'Лист без названия'}
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text-muted)] mt-1">
+                {entryMasters.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onPeek({ type: 'master', id: m.id })}
+                    className="text-[var(--dir-accent-text)] font-medium underline decoration-dotted underline-offset-4"
+                  >
+                    {m.name}
+                  </button>
+                ))}
+                {styleObj && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => onPeek({ type: 'style', id: styleObj.id })}
+                      className="text-[var(--text)] font-medium underline decoration-dotted underline-offset-4"
+                    >
+                      {styleObj.name}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditingMeta((v) => !v)}
+              className="min-h-[40px] px-3 rounded-xl bg-[var(--surface)] text-xs font-medium shrink-0"
+            >
+              {editingMeta ? 'Готово' : 'Изменить'}
+            </button>
+          </div>
+
+          {editingMeta ? (
+            <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-3">
+              <label className="block space-y-1">
+                <span className="text-xs text-[var(--text-muted)]">Дата</span>
+                <input
+                  type="date"
+                  value={entry.date}
+                  onChange={(e) => void patchEntry({ date: e.target.value, dateUncertain: false })}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm tabular-nums"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <span className="text-xs text-[var(--text-muted)]">Традиция</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {TRADITIONS_ORDER.map((t: Tradition) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => void patchEntry({ tradition: t, masterIds: [], styleId: '' })}
+                      style={
+                        entry.tradition === t
+                          ? { backgroundColor: TRADITION_META[t].color, color: '#070102' }
+                          : undefined
+                      }
+                      className={`min-h-[40px] rounded-xl text-xs font-semibold ${
+                        entry.tradition === t ? '' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {TRADITION_META[t].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs text-[var(--text-muted)]">Памятник / иероглиф</span>
+                <input
+                  type="text"
+                  value={entry.monument}
+                  onChange={(e) => void patchEntry({ monument: e.target.value })}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <span className="text-xs text-[var(--text-muted)]">Мастера</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {visibleMasters.map((m) => {
+                    const active = entry.masterIds.includes(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          void patchEntry({
+                            masterIds: active
+                              ? entry.masterIds.filter((id) => id !== m.id)
+                              : [...entry.masterIds, m.id],
+                          })
+                        }
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-medium ${
+                          active ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text)]'
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <span className="text-xs text-[var(--text-muted)]">Стиль</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {visibleStyles.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => void patchEntry({ styleId: entry.styleId === s.id ? '' : s.id })}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-medium ${
+                        entry.styleId === s.id
+                          ? 'bg-[var(--text)] text-[var(--bg)]'
+                          : 'bg-[var(--bg)] text-[var(--text)]'
+                      }`}
+                    >
+                      {s.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  value={entry.materials.paper ?? ''}
+                  onChange={(e) =>
+                    void patchEntry({ materials: { ...entry.materials, paper: e.target.value || undefined } })
+                  }
+                  className="min-h-[40px] px-2 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                >
+                  <option value="">Бумага</option>
+                  {materials.paper.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+                <select
+                  value={entry.materials.brush ?? ''}
+                  onChange={(e) =>
+                    void patchEntry({ materials: { ...entry.materials, brush: e.target.value || undefined } })
+                  }
+                  className="min-h-[40px] px-2 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                >
+                  <option value="">Кисть</option>
+                  {materials.brush.map((b) => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+                <select
+                  value={entry.materials.ink ?? ''}
+                  onChange={(e) =>
+                    void patchEntry({ materials: { ...entry.materials, ink: e.target.value || undefined } })
+                  }
+                  className="min-h-[40px] px-2 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                >
+                  <option value="">Тушь</option>
+                  {materials.ink.map((ik) => (
+                    <option key={ik} value={ik}>{ik}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          ) : (
+            <div className="text-sm text-[var(--text-muted)] space-y-2">
+              {(entry.materials.paper || entry.materials.brush || entry.materials.ink) && (
+                <div>
+                  <span className="text-xs font-semibold text-[var(--text)]">Материалы: </span>
+                  {[entry.materials.paper, entry.materials.brush, entry.materials.ink]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              )}
+              {entry.dateUncertain && (
+                <p className="text-xs">
+                  Дата взята из метаданных файла — при необходимости нажмите «Изменить», чтобы уточнить.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Lesson notes */}
+          <label className="block space-y-1.5">
+            <span className="text-xs font-semibold text-[var(--text-muted)]">
+              Заметка урока и выводы
+            </span>
+            <textarea
+              rows={4}
+              defaultValue={entry.note}
+              onBlur={(e) => {
+                if (e.target.value !== entry.note) {
+                  void patchEntry({ note: e.target.value });
+                }
+              }}
+              placeholder="Запишите замечание учителя, что удалось и что проверить на следующем занятии..."
+              className="w-full p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] text-sm text-[var(--text)] leading-relaxed resize-y"
+            />
+          </label>
+
+          {/* Delete */}
+          <div className="pt-3 border-t border-[var(--divider)]">
+            {!confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="min-h-[44px] px-4 rounded-xl text-sm font-medium text-[#C82E2E] dark:text-[#FF8E8E] inline-flex items-center gap-2 hover:bg-[var(--surface)]"
+              >
+                <Trash2 size={16} />
+                Удалить запись
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleDelete()}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#C82E2E] text-white text-sm font-semibold"
+                >
+                  Точно удалить
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="min-h-[44px] px-4 rounded-xl bg-[var(--surface)] text-sm font-medium"
+                >
+                  Отмена
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {editorOpen && activeMedia && (
+        <FrameEditorModal
+          media={activeMedia}
+          onSave={handleSaveFrameEdit}
+          onClose={() => setEditorOpen(false)}
+        />
+      )}
+
+      {viewerTarget && (
+        <ImageViewerModal
+          mediaId={viewerTarget.mediaId}
+          title={viewerTarget.title}
+          subtitle={viewerTarget.subtitle}
+          onClose={() => setViewerTarget(null)}
+        />
+      )}
+    </div>
+  );
+}
