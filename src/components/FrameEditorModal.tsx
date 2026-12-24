@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, RotateCw, RotateCcw, Sparkles, Crop, Move, X } from 'lucide-react';
 import type { MediaRecord, PhotoEditState, Point2D } from '../types/models';
-import { DEFAULT_EDIT_STATE, renderEditedCanvas } from '../utils/image';
+import {
+  canvasToJpegBlob,
+  DEFAULT_EDIT_STATE,
+  releaseCanvas,
+  renderEditedCanvas,
+} from '../utils/image';
 
 interface FrameEditorModalProps {
   media: MediaRecord;
@@ -37,7 +42,6 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
   useEffect(() => {
     let cancelled = false;
     let url: string | null = null;
-    // When adjusting perspective corners, show rotated unwarped image so corners align directly
     const previewEdit: PhotoEditState =
       mode === 'perspective'
         ? { ...editState, perspective: undefined, crop: undefined }
@@ -46,17 +50,16 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
         : editState;
 
     renderEditedCanvas(media.fullBlob, previewEdit, { maxSide: 900 })
-      .then((canvas) => {
-        if (cancelled) return;
-        canvas.toBlob(
-          (b) => {
-            if (cancelled || !b) return;
-            url = URL.createObjectURL(b);
-            setPreviewUrl(url);
-          },
-          'image/jpeg',
-          0.86
-        );
+      .then(async (canvas) => {
+        try {
+          if (cancelled) return;
+          const b = await canvasToJpegBlob(canvas, 0.86);
+          if (cancelled) return;
+          url = URL.createObjectURL(b);
+          setPreviewUrl(url);
+        } finally {
+          releaseCanvas(canvas);
+        }
       })
       .catch(() => {});
 

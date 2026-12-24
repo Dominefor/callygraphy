@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  Check,
+  CheckSquare,
   Film,
   Flag,
   Heart,
   LayoutGrid,
   Plus,
   Search,
-  Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
@@ -30,6 +32,7 @@ import {
   groupEntriesByDate,
   pluralize,
 } from '../utils/analytics';
+import { isDemoEntry } from '../utils/demoDetector';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { YumePatternStrip } from './brand/YumePatternStrip';
 import { MediaThumb } from './MediaThumb';
@@ -39,12 +42,14 @@ interface JournalViewProps {
   masters: MasterProfile[];
   styles: StyleProfile[];
   filter: EntryFilter;
+  forceFeedNonce?: number;
   onChangeFilter: (next: EntryFilter) => void;
   onOpenEntry: (entry: JournalEntry) => void;
   onOpenAdd: () => void;
   onPeek: (target: PeekTarget) => void;
   onLaunchStudio: (prefill: StudioPrefill) => void;
-  onLoadSampleSet: () => Promise<void>;
+  onDeleteEntries: (entryIds: string[]) => Promise<void>;
+  onDeleteDemoEntries: () => Promise<void>;
 }
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -54,18 +59,38 @@ export function JournalView({
   masters,
   styles,
   filter,
+  forceFeedNonce = 0,
   onChangeFilter,
   onOpenEntry,
   onOpenAdd,
   onPeek,
   onLaunchStudio,
-  onLoadSampleSet,
+  onDeleteEntries,
+  onDeleteDemoEntries,
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [selectedDayEntries, setSelectedDayEntries] = useState<{ date: string; list: JournalEntry[] } | null>(null);
-  const [loadingSamples, setLoadingSamples] = useState(false);
+
+  // Режим массового выбора и удаления записей прямо в Журнале
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+  const [confirmDeleteDemo, setConfirmDeleteDemo] = useState(false);
+  const [deletingDemo, setDeletingDemo] = useState(false);
+
+  useEffect(() => {
+    if (forceFeedNonce > 0) {
+      setViewMode('feed');
+      setSelectMode(false);
+      setSelectedIds([]);
+      setConfirmBatchDelete(false);
+    }
+  }, [forceFeedNonce]);
+
+  const demoEntries = useMemo(() => entries.filter((e) => isDemoEntry(e)), [entries]);
 
   const effectiveFilter: EntryFilter = useMemo(
     () => ({
@@ -90,7 +115,8 @@ export function JournalView({
     return styles.filter((s) => filter.traditions.includes(s.tradition));
   }, [styles, filter.traditions]);
 
-  const singleMaster = filter.masterIds.length === 1 ? masters.find((m) => m.id === filter.masterIds[0]) : null;
+  const singleMaster =
+    filter.masterIds.length === 1 ? masters.find((m) => m.id === filter.masterIds[0]) : null;
   const singleMasterProgress = useMemo(
     () => (singleMaster ? computeMasterProgress(entries, singleMaster.id, styles) : null),
     [entries, singleMaster, styles]
@@ -120,7 +146,6 @@ export function JournalView({
     const next = filter.traditions.includes(t)
       ? filter.traditions.filter((x) => x !== t)
       : [...filter.traditions, t];
-    // Drop masters/style not belonging to newly selected traditions
     const nextMasters =
       next.length === 0
         ? filter.masterIds
@@ -162,14 +187,37 @@ export function JournalView({
     return cover?.mediaId;
   };
 
-  const handleLoadSamples = async () => {
-    setLoadingSamples(true);
+  const toggleCardSelection = (id: string) => {
+    setConfirmBatchDelete(false);
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    if (selectedIds.length === 0) return;
+    setDeletingBatch(true);
     try {
-      await onLoadSampleSet();
+      await onDeleteEntries(selectedIds);
+      setSelectedIds([]);
+      setSelectMode(false);
+      setConfirmBatchDelete(false);
     } finally {
-      setLoadingSamples(false);
+      setDeletingBatch(false);
     }
   };
+
+  const handleConfirmDeleteDemo = async () => {
+    setDeletingDemo(true);
+    try {
+      await onDeleteDemoEntries();
+      setConfirmDeleteDemo(false);
+    } finally {
+      setDeletingDemo(false);
+    }
+  };
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const renderEntryCard = (entry: JournalEntry) => {
     const coverMediaId = getCoverMediaId(entry);
@@ -178,15 +226,25 @@ export function JournalView({
       .map((id) => masters.find((m) => m.id === id))
       .filter((x): x is MasterProfile => Boolean(x));
     const styleObj = styles.find((s) => s.id === entry.styleId);
+    const isSelected = selectedSet.has(entry.id);
+    const isDemo = isDemoEntry(entry);
 
     return (
       <article
         key={entry.id}
-        className="group rounded-2xl bg-[var(--surface)] overflow-hidden border border-[var(--divider)] flex flex-col"
+        className={`group rounded-2xl bg-[var(--surface)] overflow-hidden border flex flex-col transition-all ${
+          selectMode && isSelected
+            ? 'border-[#FF4D4D] ring-2 ring-[#FF4D4D]/30'
+            : 'border-[var(--divider)]'
+        }`}
       >
         <button
           type="button"
-          onClick={() => onOpenEntry(entry)}
+          onClick={() => {
+            if (selectMode) toggleCardSelection(entry.id);
+            else onOpenEntry(entry);
+          }}
+          aria-pressed={selectMode ? isSelected : undefined}
           className="relative aspect-[4/5] w-full overflow-hidden bg-[var(--surface-2)] text-left block"
         >
           <MediaThumb
@@ -208,6 +266,26 @@ export function JournalView({
               )}
             </div>
           </div>
+
+          {selectMode && (
+            <span
+              className={`absolute top-2.5 left-2.5 w-7 h-7 rounded-lg flex items-center justify-center border shadow-sm ${
+                isSelected
+                  ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                  : 'bg-black/55 border-white/70 text-transparent'
+              }`}
+              aria-hidden="true"
+            >
+              <Check size={15} strokeWidth={3} />
+            </span>
+          )}
+
+          {!selectMode && isDemo && (
+            <span className="absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-medium">
+              Пример
+            </span>
+          )}
+
           {(entry.favorite || entry.needsReview) && (
             <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
               {entry.favorite && (
@@ -230,7 +308,10 @@ export function JournalView({
               <TraditionFlowerBadge tradition={entry.tradition} size={20} />
               <button
                 type="button"
-                onClick={() => onOpenEntry(entry)}
+                onClick={() => {
+                  if (selectMode) toggleCardSelection(entry.id);
+                  else onOpenEntry(entry);
+                }}
                 className="text-sm font-semibold text-[var(--text)] truncate text-left hover:underline"
               >
                 {entry.monument || `${tMeta.label} · ${formatShortDateRu(entry.date)}`}
@@ -275,7 +356,6 @@ export function JournalView({
   const renderCalendarMonth = (ym: string) => {
     const [year, month] = ym.split('-').map(Number);
     const firstDay = new Date(year, month - 1, 1);
-    // Monday-first weekday index (0..6)
     const offset = (firstDay.getDay() + 6) % 7;
     const daysInMonth = new Date(year, month, 0).getDate();
     const cells: Array<number | null> = [];
@@ -354,7 +434,49 @@ export function JournalView({
 
   return (
     <div className="space-y-5 pb-4 sm:pb-6">
-      {/* Segmented switcher + review + filter toggle */}
+      {/* Ненавязчивый баннер, если в дневнике найдены старые тестовые примеры */}
+      {demoEntries.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <span className="text-[var(--text)]">
+            В дневнике найдены{' '}
+            <strong className="tabular-nums">
+              {demoEntries.length}{' '}
+              {pluralize(demoEntries.length, 'тестовый пример', 'тестовых примера', 'тестовых примеров')}
+            </strong>
+            . Ваши личные работы не будут затронуты.
+          </span>
+          {!confirmDeleteDemo ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteDemo(true)}
+              className="shrink-0 min-h-[34px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] font-semibold text-[#C82E2E] dark:text-[#FF8E8E] hover:bg-[#FFF1F1] dark:hover:bg-[#2C1B1C] transition-colors"
+            >
+              Удалить примеры
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={deletingDemo}
+                onClick={() => void handleConfirmDeleteDemo()}
+                className="min-h-[34px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold disabled:opacity-50"
+              >
+                {deletingDemo ? 'Удаляю...' : `Удалить (${demoEntries.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={deletingDemo}
+                onClick={() => setConfirmDeleteDemo(false)}
+                className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-medium"
+              >
+                Отмена
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Segmented switcher + review + filter + multi-select toggle */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div
           className="w-full sm:w-auto grid grid-cols-3 gap-1 p-1 bg-[var(--surface)] rounded-xl"
@@ -373,7 +495,14 @@ export function JournalView({
               type="button"
               role="tab"
               aria-selected={viewMode === t.id}
-              onClick={() => setViewMode(t.id)}
+              onClick={() => {
+                setViewMode(t.id);
+                if (t.id === 'calendar') {
+                  setSelectMode(false);
+                  setSelectedIds([]);
+                  setConfirmBatchDelete(false);
+                }
+              }}
               className={`min-h-[40px] px-2 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap text-center ${
                 viewMode === t.id
                   ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
@@ -385,7 +514,27 @@ export function JournalView({
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {viewMode !== 'calendar' && filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectMode((v) => !v);
+                setSelectedIds([]);
+                setConfirmBatchDelete(false);
+              }}
+              aria-pressed={selectMode}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                selectMode
+                  ? 'bg-[#FF4D4D] text-white'
+                  : 'bg-[var(--surface)] text-[var(--text)]'
+              }`}
+            >
+              <CheckSquare size={14} />
+              {selectMode ? 'Готово' : 'Выбрать'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onChangeFilter({ ...filter, onlyNeedsReview: !filter.onlyNeedsReview })}
@@ -415,7 +564,65 @@ export function JournalView({
         </div>
       </div>
 
-      {/* Quick tradition switcher rail (1 tap changes direction theme!) */}
+      {/* Multi-select action bar */}
+      {selectMode && viewMode !== 'calendar' && (
+        <div className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold tabular-nums">
+              Выбрано: {selectedIds.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmBatchDelete(false);
+                if (selectedIds.length === filtered.length) {
+                  setSelectedIds([]);
+                } else {
+                  setSelectedIds(filtered.map((e) => e.id));
+                }
+              }}
+              className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] font-medium"
+            >
+              {selectedIds.length === filtered.length ? 'Снять все' : 'Выбрать все'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {selectedIds.length > 0 && !confirmBatchDelete && (
+              <button
+                type="button"
+                onClick={() => setConfirmBatchDelete(true)}
+                className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold inline-flex items-center gap-1.5"
+              >
+                <Trash2 size={14} />
+                Удалить выбранные ({selectedIds.length})
+              </button>
+            )}
+            {selectedIds.length > 0 && confirmBatchDelete && (
+              <>
+                <button
+                  type="button"
+                  disabled={deletingBatch}
+                  onClick={() => void handleConfirmBatchDelete()}
+                  className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold disabled:opacity-50"
+                >
+                  {deletingBatch ? 'Удаляю...' : `Точно удалить (${selectedIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingBatch}
+                  onClick={() => setConfirmBatchDelete(false)}
+                  className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-medium"
+                >
+                  Отмена
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Quick tradition switcher rail */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
         <button
           type="button"
@@ -449,7 +656,7 @@ export function JournalView({
         })}
       </div>
 
-      {/* Quick master pills with right fade gradient & «Все мастера» chip */}
+      {/* Quick master pills */}
       <div className="relative">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pr-8 rail-fade-mask">
           <button
@@ -535,7 +742,7 @@ export function JournalView({
         </div>
       )}
 
-      {/* 1-Master Progress Card — строгая палитра направления мастера (Китай никогда не розовый!) */}
+      {/* 1-Master Progress Card */}
       {singleMaster && singleMasterProgress && (() => {
         const mMeta = TRADITION_META[singleMaster.tradition];
         const cardTint =
@@ -619,7 +826,6 @@ export function JournalView({
               </div>
             )}
 
-            {/* Аккуратная сетка 2×2: Справка + Коллаж / Анимация + Было / Стало */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -761,7 +967,7 @@ export function JournalView({
         </section>
       )}
 
-      {/* Main Content Area */}
+      {/* Main Content Area — БЕЗ кнопки «Попробовать на примере» */}
       {entries.length === 0 ? (
         <div className="py-10 px-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center text-center gap-5">
           <YumePatternStrip tradition={singleTradition} compact />
@@ -773,25 +979,14 @@ export function JournalView({
               Сфотографируйте сегодняшнее занятие, выберите серию из галереи или загрузите сразу весь архив прошлых практик. Всё хранится локально на устройстве.
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={onOpenAdd}
-              className="min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-2"
-            >
-              <Plus size={18} />
-              Добавить первую работу
-            </button>
-            <button
-              type="button"
-              disabled={loadingSamples}
-              onClick={() => void handleLoadSamples()}
-              className="min-h-[48px] px-4 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] text-sm font-medium inline-flex items-center gap-2"
-            >
-              <Sparkles size={16} />
-              {loadingSamples ? 'Создаю пример...' : 'Попробовать на примере'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onOpenAdd}
+            className="min-h-[48px] px-6 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-2"
+          >
+            <Plus size={18} />
+            Добавить первую работу
+          </button>
         </div>
       ) : filtered.length === 0 ? (
         <div className="py-12 px-5 rounded-3xl bg-[var(--surface)] text-center space-y-3">

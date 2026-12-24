@@ -7,11 +7,91 @@ export const DEFAULT_EDIT_STATE: PhotoEditState = {
   brightness: 1,
 };
 
+/** Безопасный предел площади холста для iOS Safari WebKit (~6 Мп) */
+export const MAX_IOS_CANVAS_AREA = 6_000_000;
+export const FULL_IMAGE_MAX_SIDE = 1440;
+export const THUMB_IMAGE_MAX_SIDE = 380;
+
 export function createId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
   }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Вычисляет целевые размеры для canvas с соблюдением обоих ограничений:
+ * 1) длинная сторона <= maxSide
+ * 2) площадь width * height <= maxArea (критично для iOS Safari WebKit).
+ */
+export function computeConstrainedDimensions(
+  srcW: number,
+  srcH: number,
+  maxSide: number,
+  maxArea = MAX_IOS_CANVAS_AREA
+): { width: number; height: number } {
+  const safeW = Math.max(1, Math.round(srcW));
+  const safeH = Math.max(1, Math.round(srcH));
+  const sideScale = Math.min(1, maxSide / Math.max(safeW, safeH));
+  const area = safeW * safeH;
+  const areaScale = area > maxArea ? Math.sqrt(maxArea / area) : 1;
+  const ratio = Math.min(sideScale, areaScale);
+  return {
+    width: Math.max(1, Math.round(safeW * ratio)),
+    height: Math.max(1, Math.round(safeH * ratio)),
+  };
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Некорректный формат dataURL при кодировании JPEG');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/data:([^;]+)/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Надёжно кодирует canvas строго в JPEG (с резервом через canvas.toDataURL,
+ * если в Safari/WebKit canvas.toBlob вернул null или пустой Blob).
+ */
+export async function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  const blobFromToBlob = await new Promise<Blob | null>((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (blobFromToBlob && blobFromToBlob.size > 0) {
+    return blobFromToBlob;
+  }
+
+  // Fallback через toDataURL -> Uint8Array -> Blob
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+  const fallbackBlob = dataUrlToBlob(dataUrl);
+  if (!fallbackBlob || fallbackBlob.size <= 0) {
+    throw new Error('Не удалось закодировать изображение в JPEG');
+  }
+  return fallbackBlob;
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore
+  }
 }
 
 export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
@@ -21,7 +101,12 @@ export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
     img.decoding = 'async';
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Не удалось загрузить изображение'));
+      img.onerror = () =>
+        reject(
+          new Error(
+            `Не удалось декодировать изображение (${blob.type || 'неизвестный формат'})`
+          )
+        );
       img.src = url;
     });
     return img;
@@ -30,56 +115,144 @@ export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   }
 }
 
-async function canvasToCompressedBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error('Ошибка сжатия изображения'));
-      },
-      'image/jpeg',
-      quality
-    );
-  });
-}
-
-function drawScaled(img: HTMLImageElement, maxSide: number): HTMLCanvasElement {
-  const srcW = img.naturalWidth || img.width;
-  const srcH = img.naturalHeight || img.height;
-  const ratio = Math.min(1, maxSide / Math.max(srcW, srcH));
-  const w = Math.max(1, Math.round(srcW * ratio));
-  const h = Math.max(1, Math.round(srcH * ratio));
+function drawResizedSource(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  maxSide: number
+): HTMLCanvasElement {
+  const { width: w, height: h } = computeConstrainedDimensions(
+    srcW,
+    srcH,
+    maxSide,
+    MAX_IOS_CANVAS_AREA
+  );
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    releaseCanvas(canvas);
+    throw new Error('Не удалось инициализировать 2D-контекст Canvas');
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
+  ctx.drawImage(source, 0, 0, w, h);
   return canvas;
 }
 
+function describeDecodeError(file: File, err: unknown): Error {
+  const name = file.name || 'фото';
+  const type = file.type || 'без MIME-типа';
+  const lower = `${name} ${type}`.toLowerCase();
+  if (lower.includes('heic') || lower.includes('heif')) {
+    return new Error(
+      `Файл «${name}» в формате HEIC/HEIF не декодировался браузером. Выберите JPEG/PNG или переведите в «Наиболее совместимый» в Настройках камеры iPhone.`
+    );
+  }
+  if (lower.includes('dng') || lower.includes('raw')) {
+    return new Error(`Файл «${name}» (${type}) в формате RAW не поддерживается для сжатия в браузере.`);
+  }
+  const detail = err instanceof Error ? err.message : 'ошибка декодирования';
+  return new Error(`Файл «${name}» (${type}): ${detail}`);
+}
+
+/**
+ * Сжимает одно изображение строго последовательно (без параллельных canvas в памяти):
+ * 1) пробует createImageBitmap(file), при сбое — откат на <img>
+ * 2) рендерит и кодирует full (<=1440px, JPEG 0.82), затем очищает canvas
+ * 3) рендерит и кодирует thumb (<=380px, JPEG 0.72), затем очищает canvas
+ * 4) проверяет ненулевой размер обоих Blob и закрывает ImageBitmap.
+ */
 export async function compressImageFile(file: File): Promise<{
   thumbBlob: Blob;
   fullBlob: Blob;
   width: number;
   height: number;
 }> {
-  const img = await loadImageFromBlob(file);
-  const fullCanvas = drawScaled(img, 1440);
-  const thumbCanvas = drawScaled(img, 380);
-  const [fullBlob, thumbBlob] = await Promise.all([
-    canvasToCompressedBlob(fullCanvas, 0.84),
-    canvasToCompressedBlob(thumbCanvas, 0.78),
-  ]);
-  return {
-    thumbBlob,
-    fullBlob,
-    width: fullCanvas.width,
-    height: fullCanvas.height,
-  };
+  if (!file || file.size <= 0) {
+    throw new Error(`Файл «${file?.name || 'фото'}» пустой (0 байт).`);
+  }
+
+  let bitmap: ImageBitmap | null = null;
+  let imgEl: HTMLImageElement | null = null;
+  let source: CanvasImageSource;
+  let srcW = 0;
+  let srcH = 0;
+
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file);
+        srcW = bitmap.width;
+        srcH = bitmap.height;
+        source = bitmap;
+      } catch {
+        bitmap = null;
+        imgEl = await loadImageFromBlob(file);
+        srcW = imgEl.naturalWidth || imgEl.width;
+        srcH = imgEl.naturalHeight || imgEl.height;
+        source = imgEl;
+      }
+    } else {
+      imgEl = await loadImageFromBlob(file);
+      srcW = imgEl.naturalWidth || imgEl.width;
+      srcH = imgEl.naturalHeight || imgEl.height;
+      source = imgEl;
+    }
+
+    if (srcW <= 0 || srcH <= 0) {
+      throw new Error('Нулевые размеры изображения');
+    }
+  } catch (err) {
+    (bitmap as ImageBitmap | null)?.close();
+    throw describeDecodeError(file, err);
+  }
+
+  let fullCanvas: HTMLCanvasElement | null = null;
+  let thumbCanvas: HTMLCanvasElement | null = null;
+
+  try {
+    // Шаг 1: Full canvas -> JPEG 0.82 -> немедленное освобождение памяти
+    fullCanvas = drawResizedSource(source, srcW, srcH, FULL_IMAGE_MAX_SIDE);
+    const outW = fullCanvas.width;
+    const outH = fullCanvas.height;
+    const fullBlob = await canvasToJpegBlob(fullCanvas, 0.82);
+    releaseCanvas(fullCanvas);
+    fullCanvas = null;
+
+    // Шаг 2: Thumb canvas -> JPEG 0.72 -> немедленное освобождение памяти
+    thumbCanvas = drawResizedSource(source, srcW, srcH, THUMB_IMAGE_MAX_SIDE);
+    const thumbBlob = await canvasToJpegBlob(thumbCanvas, 0.72);
+    releaseCanvas(thumbCanvas);
+    thumbCanvas = null;
+
+    if (fullBlob.size <= 0 || thumbBlob.size <= 0) {
+      throw new Error('Получен пустой JPEG после сжатия');
+    }
+
+    return {
+      thumbBlob,
+      fullBlob,
+      width: outW,
+      height: outH,
+    };
+  } finally {
+    releaseCanvas(fullCanvas);
+    releaseCanvas(thumbCanvas);
+    if (bitmap) {
+      try {
+        bitmap.close();
+      } catch {
+        // Ignore
+      }
+    }
+    if (imgEl) {
+      imgEl.src = '';
+    }
+  }
 }
 
 /**
@@ -145,11 +318,14 @@ export function applyPerspectiveWarp(
   const leftH = Math.hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y);
   const rightH = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
 
-  let dw = Math.max(64, Math.round((topW + botW) / 2));
-  let dh = Math.max(64, Math.round((leftH + rightH) / 2));
-  const scale = Math.min(1, maxOutputSide / Math.max(dw, dh));
-  dw = Math.max(1, Math.round(dw * scale));
-  dh = Math.max(1, Math.round(dh * scale));
+  const rawW = Math.max(64, Math.round((topW + botW) / 2));
+  const rawH = Math.max(64, Math.round((leftH + rightH) / 2));
+  const { width: dw, height: dh } = computeConstrainedDimensions(
+    rawW,
+    rawH,
+    maxOutputSide,
+    MAX_IOS_CANVAS_AREA
+  );
 
   const dstPts: Point2D[] = [
     { x: 0, y: 0 },
@@ -158,7 +334,6 @@ export function applyPerspectiveWarp(
     { x: 0, y: dh - 1 },
   ];
 
-  // Map destination pixels back to source pixels
   const H = solveHomography(pts, dstPts);
 
   const srcCtx = srcCanvas.getContext('2d')!;
@@ -224,7 +399,6 @@ export function applyCleanInkToCanvas(
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = imgData.data;
 
-  // Estimate paper white percentile if cleanInk enabled
   let paperWhite = 225;
   if (cleanInk) {
     const hist = new Uint32Array(256);
@@ -252,7 +426,6 @@ export function applyCleanInkToCanvas(
     let b = data[i + 2];
 
     if (cleanInk) {
-      // Detect red seal pigment to preserve its saturation
       const isRedSeal = r > 125 && r - g > 48 && r - b > 45;
       if (isRedSeal) {
         r = Math.min(255, r * 1.05);
@@ -260,7 +433,6 @@ export function applyCleanInkToCanvas(
         b = b * 0.86;
       } else {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        // Stretch luminance so paper approaches crisp warm white while ink stays rich black
         const norm = lum / paperWhite;
         let mapped: number;
         if (norm >= 0.84) {
@@ -277,10 +449,9 @@ export function applyCleanInkToCanvas(
       }
     }
 
-    // Apply brightness & contrast adjustments
-    r = ((r * brightness - 128) * contrast + 128);
-    g = ((g * brightness - 128) * contrast + 128);
-    b = ((b * brightness - 128) * contrast + 128);
+    r = (r * brightness - 128) * contrast + 128;
+    g = (g * brightness - 128) * contrast + 128;
+    b = (b * brightness - 128) * contrast + 128;
 
     data[i] = Math.max(0, Math.min(255, r));
     data[i + 1] = Math.max(0, Math.min(255, g));
@@ -308,10 +479,13 @@ export async function renderEditedCanvas(
   const baseW = swap ? srcH : srcW;
   const baseH = swap ? srcW : srcH;
 
-  const maxSide = options?.maxSide ?? 1440;
-  const scale = Math.min(1, maxSide / Math.max(baseW, baseH));
-  const rw = Math.max(1, Math.round(baseW * scale));
-  const rh = Math.max(1, Math.round(baseH * scale));
+  const maxSide = options?.maxSide ?? FULL_IMAGE_MAX_SIDE;
+  const { width: rw, height: rh } = computeConstrainedDimensions(
+    baseW,
+    baseH,
+    maxSide,
+    MAX_IOS_CANVAS_AREA
+  );
 
   let canvas = document.createElement('canvas');
   canvas.width = rw;
@@ -330,7 +504,9 @@ export async function renderEditedCanvas(
   ctx.restore();
 
   if (editState.perspective) {
-    canvas = applyPerspectiveWarp(canvas, editState.perspective, maxSide);
+    const warped = applyPerspectiveWarp(canvas, editState.perspective, maxSide);
+    releaseCanvas(canvas);
+    canvas = warped;
   } else if (editState.crop) {
     const { x, y, w, h } = editState.crop;
     const cx = Math.round(x * canvas.width);
@@ -341,6 +517,7 @@ export async function renderEditedCanvas(
     cropped.width = cw;
     cropped.height = ch;
     cropped.getContext('2d')!.drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    releaseCanvas(canvas);
     canvas = cropped;
   }
 

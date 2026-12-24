@@ -86,6 +86,31 @@ export interface JournalEntry {
   coverPhotoId: string;
   photos: PhotoItem[];
   referencePhotoId?: string; // mediaId of optional reference sheet
+  isDemo?: boolean;
+}
+
+export interface ImportLogSample {
+  name: string;
+  type: string;
+  size: number;
+}
+
+export interface ImportLogError {
+  fileName: string;
+  message: string;
+}
+
+export interface ImportLogEntry {
+  id: string;
+  createdAt: number;
+  kind: 'single' | 'bulk' | 'extra' | 'reference';
+  totalSelected: number;
+  savedEntries: number;
+  savedPhotos: number;
+  failedCount: number;
+  cancelled?: boolean;
+  samples: ImportLogSample[];
+  errors: ImportLogError[];
 }
 
 export interface MasterPrinciple {

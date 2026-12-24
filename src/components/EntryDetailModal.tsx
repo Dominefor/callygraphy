@@ -15,14 +15,24 @@ import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import { useMediaRecord } from '../hooks/useMediaUrl';
 import type {
   AppSettings,
+  ImportLogError,
   JournalEntry,
   MasterProfile,
+  MediaRecord,
   PeekTarget,
   PhotoEditState,
+  PhotoItem,
   StyleProfile,
   Tradition,
 } from '../types/models';
-import { deleteEntry, getMaterialOptions, saveEntry, saveMedia } from '../utils/db';
+import {
+  addImportLog,
+  deleteEntry,
+  getMaterialOptions,
+  saveEntry,
+  saveMedia,
+  updateEntryAndMediaAtomic,
+} from '../utils/db';
 import { compressImageFile, createId, DEFAULT_EDIT_STATE } from '../utils/image';
 import { formatDateRu } from '../utils/analytics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
@@ -67,6 +77,8 @@ export function EntryDetailModal({
   } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const refInputRef = useRef<HTMLInputElement | null>(null);
   const extraPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -106,33 +118,18 @@ export function EntryDetailModal({
     setRefreshKey((k) => k + 1);
   };
 
-  const handleUploadReference = async (list: FileList | null) => {
-    if (!list || !list[0]) return;
-    const compressed = await compressImageFile(list[0]);
-    const mediaId = createId('ref');
-    await saveMedia({
-      id: mediaId,
-      thumbBlob: compressed.thumbBlob,
-      fullBlob: compressed.fullBlob,
-      meta: {
-        width: compressed.width,
-        height: compressed.height,
-        editState: { ...DEFAULT_EDIT_STATE },
-        mimeType: 'image/jpeg',
-      },
-    });
-    await patchEntry({ referencePhotoId: mediaId });
-    setViewMode('ref');
-  };
+  const handleUploadReference = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    const file = picked[0];
+    if (!file) return;
 
-  const handleAddMorePhotos = async (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    const added = [];
-    const now = Date.now();
-    for (const file of Array.from(list)) {
+    setUploadError(null);
+    setUploadStatus('Сжимаю образец...');
+    try {
       const compressed = await compressImageFile(file);
-      const mediaId = createId('media');
-      await saveMedia({
+      const mediaId = createId('ref');
+      const mediaRec: MediaRecord = {
         id: mediaId,
         thumbBlob: compressed.thumbBlob,
         fullBlob: compressed.fullBlob,
@@ -142,12 +139,124 @@ export function EntryDetailModal({
           editState: { ...DEFAULT_EDIT_STATE },
           mimeType: 'image/jpeg',
         },
+      };
+      const nextEntry: JournalEntry = {
+        ...entry,
+        referencePhotoId: mediaId,
+        updatedAt: Date.now(),
+      };
+      await updateEntryAndMediaAtomic(
+        nextEntry,
+        [mediaRec],
+        entry.referencePhotoId ? [entry.referencePhotoId] : []
+      );
+      await addImportLog({
+        id: createId('log'),
+        createdAt: Date.now(),
+        kind: 'reference',
+        totalSelected: 1,
+        savedEntries: 1,
+        savedPhotos: 1,
+        failedCount: 0,
+        samples: [{ name: file.name, type: file.type || 'unknown', size: file.size }],
+        errors: [],
       });
-      added.push({ id: createId('photo'), mediaId, addedAt: now });
+      onUpdated(nextEntry);
+      setViewMode('ref');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось загрузить образец';
+      await addImportLog({
+        id: createId('log'),
+        createdAt: Date.now(),
+        kind: 'reference',
+        totalSelected: 1,
+        savedEntries: 0,
+        savedPhotos: 0,
+        failedCount: 1,
+        samples: [{ name: file.name, type: file.type || 'unknown', size: file.size }],
+        errors: [{ fileName: file.name, message: msg }],
+      });
+      setUploadError(msg);
+    } finally {
+      setUploadStatus(null);
     }
-    const nextPhotos = [...entry.photos, ...added];
-    await patchEntry({ photos: nextPhotos });
-    setPhotoIdx(nextPhotos.length - 1);
+  };
+
+  const handleAddMorePhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+
+    setUploadError(null);
+    const added: PhotoItem[] = [];
+    const mediaRecords: MediaRecord[] = [];
+    const errors: ImportLogError[] = [];
+    const now = Date.now();
+
+    try {
+      for (let i = 0; i < picked.length; i++) {
+        const file = picked[i];
+        setUploadStatus(`Обработка ${i + 1} из ${picked.length}...`);
+        await new Promise((r) => setTimeout(r, 0));
+        try {
+          const compressed = await compressImageFile(file);
+          const mediaId = createId('media');
+          mediaRecords.push({
+            id: mediaId,
+            thumbBlob: compressed.thumbBlob,
+            fullBlob: compressed.fullBlob,
+            meta: {
+              width: compressed.width,
+              height: compressed.height,
+              editState: { ...DEFAULT_EDIT_STATE },
+              mimeType: 'image/jpeg',
+            },
+          });
+          added.push({ id: createId('photo'), mediaId, addedAt: now });
+        } catch (err) {
+          errors.push({
+            fileName: file.name || `Фото ${i + 1}`,
+            message: err instanceof Error ? err.message : 'Ошибка обработки фото',
+          });
+        }
+      }
+
+      if (added.length > 0) {
+        const nextPhotos = [...entry.photos, ...added];
+        const nextEntry: JournalEntry = {
+          ...entry,
+          photos: nextPhotos,
+          updatedAt: Date.now(),
+        };
+        await updateEntryAndMediaAtomic(nextEntry, mediaRecords);
+        onUpdated(nextEntry);
+        setPhotoIdx(nextPhotos.length - 1);
+      }
+
+      await addImportLog({
+        id: createId('log'),
+        createdAt: Date.now(),
+        kind: 'extra',
+        totalSelected: picked.length,
+        savedEntries: added.length > 0 ? 1 : 0,
+        savedPhotos: added.length,
+        failedCount: errors.length,
+        samples: picked.slice(0, 5).map((f) => ({
+          name: f.name,
+          type: f.type || 'unknown',
+          size: f.size,
+        })),
+        errors,
+      });
+
+      if (errors.length > 0) {
+        setUploadError(errors[0].message);
+      }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Не удалось добавить фото в запись');
+    } finally {
+      setUploadStatus(null);
+    }
   };
 
   const handleDelete = async () => {
@@ -173,7 +282,7 @@ export function EntryDetailModal({
         type="file"
         accept="image/*"
         className="hidden"
-        onChange={(e) => void handleUploadReference(e.target.files)}
+        onChange={(e) => void handleUploadReference(e)}
       />
       <input
         ref={extraPhotoInputRef}
@@ -181,7 +290,7 @@ export function EntryDetailModal({
         accept="image/*"
         multiple
         className="hidden"
-        onChange={(e) => void handleAddMorePhotos(e.target.files)}
+        onChange={(e) => void handleAddMorePhotos(e)}
       />
 
       {/* Sticky header */}
@@ -238,6 +347,16 @@ export function EntryDetailModal({
       <div className="max-w-5xl mx-auto px-4 py-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: photo viewer */}
         <div className="lg:col-span-7 space-y-3">
+          {uploadStatus && (
+            <div className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-xs font-medium">
+              {uploadStatus}
+            </div>
+          )}
+          {uploadError && (
+            <div className="p-2.5 rounded-xl bg-[#FFF1F1] dark:bg-[#2C1B1C] text-[#C82E2E] dark:text-[#FF8E8E] text-xs font-medium">
+              {uploadError}
+            </div>
+          )}
           {/* View mode tabs */}
           <div className="flex items-center gap-1 p-1 bg-[var(--surface)] rounded-xl">
             <button

@@ -147,8 +147,9 @@ export function MasterDetailModal({
         accept="image/*"
         className="hidden"
         onChange={(e) => {
-          void handleUploadPortrait(e.target.files?.[0]);
+          const picked = e.target.files?.[0];
           e.target.value = '';
+          void handleUploadPortrait(picked);
         }}
       />
 

@@ -1,10 +1,24 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import JSZip from 'jszip';
 import { DEFAULT_MATERIALS_OPTIONS, INITIAL_MASTERS } from '../data/catalog';
-import type { AppSettings, JournalEntry, MasterProfile, MediaRecord } from '../types/models';
+import { invalidateThumbCache } from '../hooks/thumbCache';
+import type {
+  AppSettings,
+  ImportLogEntry,
+  JournalEntry,
+  MasterProfile,
+  MediaRecord,
+} from '../types/models';
+import { formatBytes } from './analytics';
+import {
+  classifyStorageContents,
+  type ClassifiedStorageSummary,
+  computeMediaIdsToDeleteForEntries,
+} from './storageDiagnostics';
 
 const DB_NAME = 'yume-calligraphy-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
+const MAX_IMPORT_LOGS = 20;
 
 export interface StrokeCacheRow {
   char: string;
@@ -53,6 +67,11 @@ interface YumeDB extends DBSchema {
     key: string;
     value: InstalledStrokePackMeta;
   };
+  importLogs: {
+    key: string;
+    value: ImportLogEntry;
+    indexes: { 'by-createdAt': number };
+  };
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -83,6 +102,8 @@ export function getDB(): Promise<IDBPDatabase<YumeDB>> {
   if (!dbPromise) {
     dbPromise = openDB<YumeDB>(DB_NAME, DB_VERSION, {
       upgrade(db, _oldVersion, _newVersion, transaction) {
+        // ВАЖНО: при обновлении схемы НИКОГДА не очищаем и не перезаписываем
+        // существующие таблицы entries, media, masters, settings, strokeCache, strokePacksMeta.
         if (!db.objectStoreNames.contains('entries')) {
           const entryStore = db.createObjectStore('entries', { keyPath: 'id' });
           entryStore.createIndex('by-date', 'date');
@@ -107,6 +128,10 @@ export function getDB(): Promise<IDBPDatabase<YumeDB>> {
         }
         if (!db.objectStoreNames.contains('strokePacksMeta')) {
           db.createObjectStore('strokePacksMeta', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('importLogs')) {
+          const logStore = db.createObjectStore('importLogs', { keyPath: 'id' });
+          logStore.createIndex('by-createdAt', 'createdAt');
         }
       },
     });
@@ -314,26 +339,105 @@ export async function saveEntry(entry: JournalEntry): Promise<void> {
   void requestPersistentStorage();
 }
 
-export async function deleteEntry(entryId: string): Promise<void> {
+function assertValidMediaRecord(rec: MediaRecord): void {
+  if (!(rec.fullBlob instanceof Blob) || rec.fullBlob.size <= 0) {
+    throw new Error(`Пустой fullBlob для ${rec.id}`);
+  }
+  if (!(rec.thumbBlob instanceof Blob) || rec.thumbBlob.size <= 0) {
+    throw new Error(`Пустой thumbBlob для ${rec.id}`);
+  }
+}
+
+/**
+ * Атомарно сохраняет запись и все её сжатые MediaRecord в ОДНОЙ короткой транзакции IndexedDB
+ * (никаких await compress/fetch внутри транзакции — исключает TransactionInactiveError на iOS и осиротевшие media).
+ */
+export async function saveEntryAndMediaAtomic(
+  entry: JournalEntry,
+  mediaRecords: MediaRecord[]
+): Promise<void> {
+  for (const rec of mediaRecords) {
+    assertValidMediaRecord(rec);
+  }
   const db = await getDB();
-  const entry = await db.get('entries', entryId);
-  const tx = db.transaction(['entries', 'media'], 'readwrite');
-  await tx.objectStore('entries').delete(entryId);
-  if (entry) {
-    const mediaStore = tx.objectStore('media');
-    for (const p of entry.photos) {
-      await mediaStore.delete(p.mediaId);
-    }
-    if (entry.referencePhotoId) {
-      await mediaStore.delete(entry.referencePhotoId);
+  const tx = db.transaction(['media', 'entries'], 'readwrite');
+  const mediaStore = tx.objectStore('media');
+  const entryStore = tx.objectStore('entries');
+  for (const rec of mediaRecords) {
+    void mediaStore.put(rec);
+  }
+  void entryStore.put(entry);
+  await tx.done;
+
+  // Проверяем, что запись и все медиафайлы реально доступны при чтении из IndexedDB
+  const savedEntry = await db.get('entries', entry.id);
+  if (!savedEntry) {
+    throw new Error('Запись не подтверждена при контрольном чтении из IndexedDB');
+  }
+  for (const rec of mediaRecords) {
+    const check = await db.get('media', rec.id);
+    if (!check || !(check.fullBlob instanceof Blob) || check.fullBlob.size <= 0 || !(check.thumbBlob instanceof Blob) || check.thumbBlob.size <= 0) {
+      throw new Error(`Файл ${rec.id} не подтверждён при контрольном чтении из IndexedDB`);
     }
   }
+
+  void requestPersistentStorage();
+}
+
+/**
+ * Атомарно обновляет существующую запись (добавляя фото или образец) и новые MediaRecord.
+ */
+export async function updateEntryAndMediaAtomic(
+  entry: JournalEntry,
+  newMediaRecords: MediaRecord[],
+  replacedMediaIds: string[] = []
+): Promise<void> {
+  await saveEntryAndMediaAtomic(entry, newMediaRecords);
+  if (replacedMediaIds.length > 0) {
+    invalidateThumbCache(replacedMediaIds);
+  }
+}
+
+export async function deleteEntriesAndMedia(
+  entryIds: string[]
+): Promise<{ deletedEntries: number; deletedMedia: number }> {
+  if (entryIds.length === 0) return { deletedEntries: 0, deletedMedia: 0 };
+  const db = await getDB();
+  const [allEntries, customMasters] = await Promise.all([
+    db.getAll('entries'),
+    db.getAll('masters'),
+  ]);
+
+  const mediaIdsToDelete = computeMediaIdsToDeleteForEntries(
+    allEntries,
+    entryIds,
+    customMasters
+  );
+
+  const tx = db.transaction(['entries', 'media'], 'readwrite');
+  const entryStore = tx.objectStore('entries');
+  const mediaStore = tx.objectStore('media');
+  for (const id of entryIds) {
+    void entryStore.delete(id);
+  }
+  for (const mid of mediaIdsToDelete) {
+    void mediaStore.delete(mid);
+  }
   await tx.done;
+
+  invalidateThumbCache(mediaIdsToDelete);
+  return { deletedEntries: entryIds.length, deletedMedia: mediaIdsToDelete.length };
+}
+
+export async function deleteEntry(entryId: string): Promise<void> {
+  await deleteEntriesAndMedia([entryId]);
 }
 
 export async function saveMedia(record: MediaRecord): Promise<void> {
+  assertValidMediaRecord(record);
   const db = await getDB();
   await db.put('media', record);
+  invalidateThumbCache([record.id]);
   void requestPersistentStorage();
 }
 
@@ -345,6 +449,7 @@ export async function getMedia(id: string): Promise<MediaRecord | undefined> {
 export async function deleteMedia(id: string): Promise<void> {
   const db = await getDB();
   await db.delete('media', id);
+  invalidateThumbCache([id]);
 }
 
 export async function getAllMedia(): Promise<MediaRecord[]> {
@@ -369,7 +474,10 @@ export async function deleteCustomMaster(id: string): Promise<void> {
 
 export async function getMergedMasters(): Promise<MasterProfile[]> {
   const custom = await getAllCustomMasters();
-  return [...INITIAL_MASTERS, ...custom];
+  const customMap = new Map(custom.map((m) => [m.id, m]));
+  const mergedBuiltin = INITIAL_MASTERS.map((m) => customMap.get(m.id) ?? m);
+  const extraCustom = custom.filter((m) => !INITIAL_MASTERS.some((b) => b.id === m.id));
+  return [...mergedBuiltin, ...extraCustom];
 }
 
 export function getMaterialOptions(settings: AppSettings) {
@@ -380,6 +488,92 @@ export function getMaterialOptions(settings: AppSettings) {
   };
 }
 
+// ---------- Журнал последних загрузок / ошибок ----------
+
+export async function addImportLog(log: ImportLogEntry): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.put('importLogs', log);
+    const all = await db.getAll('importLogs');
+    if (all.length > MAX_IMPORT_LOGS) {
+      all.sort((a, b) => b.createdAt - a.createdAt);
+      const excess = all.slice(MAX_IMPORT_LOGS);
+      const tx = db.transaction('importLogs', 'readwrite');
+      for (const item of excess) {
+        void tx.objectStore('importLogs').delete(item.id);
+      }
+      await tx.done;
+    }
+  } catch {
+    // Ignore log persistence failure
+  }
+}
+
+export async function getImportLogs(): Promise<ImportLogEntry[]> {
+  try {
+    const db = await getDB();
+    const list = await db.getAll('importLogs');
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function clearImportLogs(): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.clear('importLogs');
+  } catch {
+    // Ignore
+  }
+}
+
+export function formatImportLogsReport(
+  logs: ImportLogEntry[],
+  breakdown?: DetailedStorageBreakdown | null
+): string {
+  const lines: string[] = [
+    `Отчёт диагностики «Мечта и тушь» · ${new Date().toLocaleString('ru-RU')}`,
+  ];
+  if (typeof navigator !== 'undefined') {
+    lines.push(`Устройство/UA: ${navigator.userAgent}`);
+  }
+  if (breakdown) {
+    lines.push(
+      `Записи: ${breakdown.totalEntriesCount} (свои: ${breakdown.ownEntriesCount}, примеры: ${breakdown.demoEntriesCount})`,
+      `Файлы media: ${breakdown.totalMediaCount} шт. (${formatBytes(breakdown.totalMediaBytes)}), осиротевших: ${breakdown.orphanedMediaCount} шт. (${formatBytes(breakdown.orphanedMediaBytes)})`,
+      `Мастера (фото): ${breakdown.masterPhotoCount} шт. (${formatBytes(breakdown.masterPhotoBytes)})`,
+      `Кэш черт: ${breakdown.strokeCharsCount} зн. (${formatBytes(breakdown.strokeApproxBytes)})`,
+      `Кэш PWA: ${formatBytes(breakdown.pwaCacheBytes)}`,
+      `Оценка браузера: ${formatBytes(breakdown.estimatedUsageBytes)}${breakdown.estimatedQuotaBytes ? ` из ${formatBytes(breakdown.estimatedQuotaBytes)}` : ''}`
+    );
+  }
+  lines.push('', 'Последние операции импорта:');
+  if (logs.length === 0) {
+    lines.push('— нет записей о загрузках —');
+  } else {
+    for (const log of logs) {
+      const dt = new Date(log.createdAt).toLocaleString('ru-RU');
+      lines.push(
+        `[${dt}] режим=${log.kind} выбрано=${log.totalSelected} сохр.записей=${log.savedEntries} сохр.фото=${log.savedPhotos} ошибок=${log.failedCount}${log.cancelled ? ' (остановлено)' : ''}`
+      );
+      if (log.samples.length > 0) {
+        lines.push(
+          `  файлы: ${log.samples.map((s) => `${s.name} (${s.type || 'unknown'}, ${formatBytes(s.size)})`).join('; ')}`
+        );
+      }
+      if (log.errors.length > 0) {
+        for (const err of log.errors) {
+          lines.push(`  ОШИБКА [${err.fileName}]: ${err.message}`);
+        }
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+// ---------- Диагностика и выборочная очистка хранилища ----------
+
 export interface StorageStats {
   entryCount: number;
   mediaCount: number;
@@ -388,33 +582,255 @@ export interface StorageStats {
   persisted: boolean;
 }
 
-export async function getStorageStats(): Promise<StorageStats> {
-  const [entries, media] = await Promise.all([getAllEntries(), getAllMedia()]);
-  let blobSum = 0;
-  for (const m of media) {
-    blobSum += (m.fullBlob?.size ?? 0) + (m.thumbBlob?.size ?? 0);
-  }
-  let usage = blobSum;
-  let quota = 0;
-  let persisted = false;
+export interface DetailedStorageBreakdown extends ClassifiedStorageSummary {
+  strokeCharsCount: number;
+  strokePacksCount: number;
+  strokeApproxBytes: number;
+  pwaCacheCount: number;
+  pwaCacheBytes: number;
+  estimatedUsageBytes: number;
+  estimatedQuotaBytes: number;
+  persisted: boolean;
+}
+
+async function estimatePwaCacheUsage(): Promise<{ cacheCount: number; bytes: number }> {
+  if (typeof caches === 'undefined') return { cacheCount: 0, bytes: 0 };
   try {
-    if (navigator.storage?.estimate) {
-      const est = await navigator.storage.estimate();
-      usage = Math.max(blobSum, est.usage ?? 0);
-      quota = est.quota ?? 0;
+    const keys = await caches.keys();
+    let bytes = 0;
+    for (const key of keys) {
+      const cache = await caches.open(key);
+      const requests = await cache.keys();
+      for (const req of requests) {
+        const res = await cache.match(req);
+        if (!res) continue;
+        const lenHeader = res.headers.get('content-length');
+        if (lenHeader && Number(lenHeader) > 0) {
+          bytes += Number(lenHeader);
+        } else {
+          try {
+            const buf = await res.clone().arrayBuffer();
+            bytes += buf.byteLength;
+          } catch {
+            // Opaque response without readable body
+          }
+        }
+      }
     }
-    if (navigator.storage?.persisted) {
+    return { cacheCount: keys.length, bytes };
+  } catch {
+    return { cacheCount: 0, bytes: 0 };
+  }
+}
+
+export async function getDetailedStorageBreakdown(): Promise<DetailedStorageBreakdown> {
+  const db = await getDB();
+  const [entries, media, customMasters, strokeRows, packsMeta, pwaCache] = await Promise.all([
+    db.getAll('entries'),
+    db.getAll('media'),
+    db.getAll('masters'),
+    db.getAll('strokeCache'),
+    db.getAll('strokePacksMeta'),
+    estimatePwaCacheUsage(),
+  ]);
+
+  const mediaSummaries = media.map((m) => ({
+    id: m.id,
+    bytes: (m.fullBlob?.size ?? 0) + (m.thumbBlob?.size ?? 0),
+  }));
+
+  const classified = classifyStorageContents(entries, mediaSummaries, customMasters);
+
+  const uniqueChars = new Set<string>();
+  let singleApprox = 0;
+  for (const r of strokeRows) {
+    const s = String(r.char);
+    uniqueChars.add(s.startsWith('jp:') ? s.slice(3) : s);
+    if (!r.packId) {
+      try {
+        singleApprox += JSON.stringify(r.data ?? '').length;
+      } catch {
+        singleApprox += 1500;
+      }
+    }
+  }
+  const packsBytes = packsMeta.reduce((acc, p) => acc + (p.uncompressedBytes ?? 0), 0);
+  const strokeApproxBytes = packsBytes + singleApprox;
+
+  let estimatedUsageBytes = classified.totalMediaBytes + strokeApproxBytes + pwaCache.bytes;
+  let estimatedQuotaBytes = 0;
+  let persisted = false;
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      estimatedUsageBytes = Math.max(estimatedUsageBytes, est.usage ?? 0);
+      estimatedQuotaBytes = est.quota ?? 0;
+    }
+    if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
       persisted = await navigator.storage.persisted();
     }
   } catch {
-    // Ignore
+    // Ignore unsupported browsers
   }
+
   return {
-    entryCount: entries.length,
-    mediaCount: media.length,
-    estimatedUsageBytes: usage,
-    estimatedQuotaBytes: quota,
+    ...classified,
+    strokeCharsCount: uniqueChars.size,
+    strokePacksCount: packsMeta.length,
+    strokeApproxBytes,
+    pwaCacheCount: pwaCache.cacheCount,
+    pwaCacheBytes: pwaCache.bytes,
+    estimatedUsageBytes,
+    estimatedQuotaBytes,
     persisted,
+  };
+}
+
+export async function getStorageStats(): Promise<StorageStats> {
+  const b = await getDetailedStorageBreakdown();
+  return {
+    entryCount: b.totalEntriesCount,
+    mediaCount: b.totalMediaCount,
+    estimatedUsageBytes: b.estimatedUsageBytes,
+    estimatedQuotaBytes: b.estimatedQuotaBytes,
+    persisted: b.persisted,
+  };
+}
+
+export interface SelectiveCleanupOptions {
+  deleteDemoEntries?: boolean;
+  deleteOrphanedMedia?: boolean;
+  deleteStrokeData?: boolean;
+  deleteMasterPhotos?: boolean;
+  deleteAllOwnEntries?: boolean;
+  clearPwaCaches?: boolean;
+}
+
+export interface SelectiveCleanupResult {
+  deletedEntries: number;
+  deletedMedia: number;
+  clearedStrokes: boolean;
+  clearedMasterPhotos: number;
+  clearedPwaCaches: boolean;
+}
+
+export async function performSelectiveStorageCleanup(
+  options: SelectiveCleanupOptions
+): Promise<SelectiveCleanupResult> {
+  const db = await getDB();
+  const [entries, media, customMasters] = await Promise.all([
+    db.getAll('entries'),
+    db.getAll('media'),
+    db.getAll('masters'),
+  ]);
+
+  const classified = classifyStorageContents(
+    entries,
+    media.map((m) => ({
+      id: m.id,
+      bytes: (m.fullBlob?.size ?? 0) + (m.thumbBlob?.size ?? 0),
+    })),
+    customMasters
+  );
+
+  let deletedEntries = 0;
+  let deletedMedia = 0;
+  let clearedMasterPhotos = 0;
+
+  const entryIdsToDelete: string[] = [];
+  if (options.deleteDemoEntries) {
+    entryIdsToDelete.push(...classified.demoEntryIds);
+  }
+  if (options.deleteAllOwnEntries) {
+    entryIdsToDelete.push(...classified.ownEntryIds);
+  }
+
+  // Вычисляем оставшихся мастеров (если чистим фото мастеров — сбрасываем referencePhotoId)
+  const nextMasters = options.deleteMasterPhotos
+    ? customMasters.map((m) => ({ ...m, referencePhotoId: undefined }))
+    : customMasters;
+
+  const mediaIdsToDelete = new Set<string>();
+  if (entryIdsToDelete.length > 0) {
+    for (const mid of computeMediaIdsToDeleteForEntries(entries, entryIdsToDelete, nextMasters)) {
+      mediaIdsToDelete.add(mid);
+    }
+  }
+  if (options.deleteOrphanedMedia) {
+    for (const mid of classified.orphanedMediaIds) {
+      mediaIdsToDelete.add(mid);
+    }
+  }
+  if (options.deleteMasterPhotos) {
+    for (const mid of classified.masterPhotoIds) {
+      // Удаляем только если больше не используется оставшимися записями
+      const entrySet = new Set(entryIdsToDelete);
+      const usedByRemainingEntry = entries.some(
+        (e) =>
+          !entrySet.has(e.id) &&
+          (e.referencePhotoId === mid || e.photos.some((p) => p.mediaId === mid))
+      );
+      if (!usedByRemainingEntry) {
+        mediaIdsToDelete.add(mid);
+      }
+      clearedMasterPhotos++;
+    }
+  }
+
+  if (entryIdsToDelete.length > 0 || mediaIdsToDelete.size > 0 || options.deleteMasterPhotos) {
+    const tx = db.transaction(['entries', 'media', 'masters'], 'readwrite');
+    const eStore = tx.objectStore('entries');
+    const mStore = tx.objectStore('media');
+    const masterStore = tx.objectStore('masters');
+
+    for (const eid of entryIdsToDelete) {
+      void eStore.delete(eid);
+      deletedEntries++;
+    }
+    for (const mid of mediaIdsToDelete) {
+      void mStore.delete(mid);
+      deletedMedia++;
+    }
+    if (options.deleteMasterPhotos) {
+      for (const m of customMasters) {
+        if (m.referencePhotoId) {
+          const updated: MasterProfile = { ...m, referencePhotoId: undefined };
+          void masterStore.put(updated);
+        }
+      }
+    }
+    await tx.done;
+    invalidateThumbCache(Array.from(mediaIdsToDelete));
+  }
+
+  let clearedStrokes = false;
+  if (options.deleteStrokeData) {
+    await clearStrokeCache({ includePacks: true });
+    clearedStrokes = true;
+  }
+
+  let clearedPwaCaches = false;
+  if (options.clearPwaCaches && typeof caches !== 'undefined') {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((k) => caches.delete(k)));
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        await reg?.update();
+      } catch {
+        // Ignore offline SW update error
+      }
+    }
+    clearedPwaCaches = true;
+  }
+
+  return {
+    deletedEntries,
+    deletedMedia,
+    clearedStrokes,
+    clearedMasterPhotos,
+    clearedPwaCaches,
   };
 }
 
@@ -452,7 +868,11 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
     }
   }
 
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const blob = await zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
   const dateStr = new Date().toISOString().slice(0, 10);
   const nextSettings: AppSettings = { ...settings, lastBackupAt: Date.now() };
   await saveSettings(nextSettings);
@@ -497,6 +917,7 @@ export async function importBackupZip(
       clearTx.objectStore('masters').clear(),
     ]);
     await clearTx.done;
+    invalidateThumbCache();
   }
 
   let mediaImported = 0;

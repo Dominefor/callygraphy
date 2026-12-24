@@ -2,8 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookmarkPlus, Check, Eraser, Undo2 } from 'lucide-react';
 import type { CalligraphyPracticeStyle } from '../data/strokeCollections';
 import { PRACTICE_STYLES, resolveDemoGlyph } from '../data/strokeCollections';
-import { saveEntry, saveMedia } from '../utils/db';
-import { createId, DEFAULT_EDIT_STATE } from '../utils/image';
+import { saveEntryAndMediaAtomic } from '../utils/db';
+import {
+  canvasToJpegBlob,
+  createId,
+  DEFAULT_EDIT_STATE,
+  releaseCanvas,
+} from '../utils/image';
 
 interface BrushPoint {
   x: number;
@@ -297,63 +302,60 @@ export function PressureBrushPad({
       }
       ctx.restore();
 
-      const fullBlob = await new Promise<Blob>((resolve, reject) => {
-        exportCanvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Не удалось сохранить JPEG'))),
-          'image/jpeg',
-          0.92
-        );
-      });
+      const fullBlob = await canvasToJpegBlob(exportCanvas, 0.92);
 
       const thumbCanvas = document.createElement('canvas');
-      thumbCanvas.width = 480;
-      thumbCanvas.height = 480;
-      thumbCanvas.getContext('2d')!.drawImage(exportCanvas, 0, 0, 480, 480);
-      const thumbBlob = await new Promise<Blob>((resolve, reject) => {
-        thumbCanvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Не удалось создать миниатюру'))),
-          'image/jpeg',
-          0.85
-        );
-      });
+      thumbCanvas.width = 380;
+      thumbCanvas.height = 380;
+      thumbCanvas.getContext('2d')!.drawImage(exportCanvas, 0, 0, 380, 380);
+      releaseCanvas(exportCanvas);
+
+      const thumbBlob = await canvasToJpegBlob(thumbCanvas, 0.8);
+      releaseCanvas(thumbCanvas);
 
       const mediaId = createId('media');
+      const photoId = createId('photo');
       const entryId = createId('entry');
+      const now = Date.now();
       const today = new Date().toISOString().slice(0, 10);
 
-      await saveMedia({
-        id: mediaId,
-        fullBlob,
-        thumbBlob,
-        meta: {
-          width: outSize,
-          height: outSize,
-          editState: { ...DEFAULT_EDIT_STATE },
-          mimeType: 'image/jpeg',
+      await saveEntryAndMediaAtomic(
+        {
+          id: entryId,
+          date: today,
+          createdAt: now,
+          updatedAt: now,
+          tradition: 'china',
+          masterIds: [],
+          styleId: styleMeta.journalStyleId,
+          monument: `Тренировка знака «${cleanChar}»`,
+          note: `Обводка живой кистью · стиль: ${styleMeta.label} (${styleMeta.native}). Штрихов: ${strokesRef.current.length}.`,
+          materials: { paper: 'Рисовая бумага (цифр.)', brush: `Кисть ${brushSize}`, ink: 'Тушь' },
+          favorite: false,
+          needsReview: false,
+          coverPhotoId: photoId,
+          photos: [{ id: photoId, mediaId, addedAt: now }],
         },
-      });
-
-      await saveEntry({
-        id: entryId,
-        date: today,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        tradition: 'china',
-        masterIds: [],
-        styleId: styleMeta.journalStyleId,
-        monument: `Тренировка знака «${cleanChar}»`,
-        note: `Обводка живой кистью · стиль: ${styleMeta.label} (${styleMeta.native}). Штрихов: ${strokesRef.current.length}.`,
-        materials: { paper: 'Рисовая бумага (цифр.)', brush: `Кисть ${brushSize}`, ink: 'Тушь' },
-        favorite: false,
-        needsReview: false,
-        coverPhotoId: mediaId,
-        photos: [{ id: createId('photo'), mediaId, addedAt: Date.now() }],
-      });
+        [
+          {
+            id: mediaId,
+            fullBlob,
+            thumbBlob,
+            meta: {
+              width: outSize,
+              height: outSize,
+              editState: { ...DEFAULT_EDIT_STATE },
+              mimeType: 'image/jpeg',
+            },
+          },
+        ]
+      );
 
       setSavedNotice(`Лист «${cleanChar}» сохранён в Журнал!`);
       onSaved?.();
-    } catch {
-      setSavedNotice('Не удалось сохранить лист. Попробуйте ещё раз.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось сохранить лист.';
+      setSavedNotice(`Ошибка сохранения: ${msg}`);
     } finally {
       setSaving(false);
     }

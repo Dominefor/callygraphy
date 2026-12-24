@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import { INITIAL_STYLES, TRADITION_META } from './data/catalog';
 import type {
-  AddEntryPrefill,
   AppSettings,
+  AddEntryPrefill,
   JournalEntry,
   MainTab,
   MasterProfile,
@@ -11,15 +11,22 @@ import type {
   StudioPrefill,
   Tradition,
 } from './types/models';
-import { EMPTY_FILTER, type EntryFilter, getActiveTraditionTheme } from './utils/analytics';
+import {
+  EMPTY_FILTER,
+  type EntryFilter,
+  formatShortDateRu,
+  getActiveTraditionTheme,
+  pluralize,
+} from './utils/analytics';
 import {
   DEFAULT_SETTINGS,
+  deleteEntriesAndMedia,
   getAllEntries,
   getMergedMasters,
   loadSettings,
   saveSettings,
 } from './utils/db';
-import { loadSamplePracticeSet } from './utils/sampleGenerator';
+import { isDemoEntry } from './utils/demoDetector';
 import { UmeFlowerMark } from './components/brand/UmeFlowerMark';
 import { TraditionFlowerBadge } from './components/brand/TraditionFlowerBadge';
 import { BottomNav } from './components/BottomNav';
@@ -28,7 +35,7 @@ import { JournalView } from './components/JournalView';
 import { StudioView } from './components/StudioView';
 import { ReferenceView } from './components/ReferenceView';
 import { SettingsView } from './components/SettingsView';
-import { AddEntrySheet } from './components/AddEntrySheet';
+import { AddEntrySheet, type AddEntryResultSummary } from './components/AddEntrySheet';
 import { EntryDetailModal } from './components/EntryDetailModal';
 import { PeekSheet } from './components/PeekSheet';
 
@@ -47,6 +54,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('journal');
 
   const [filter, setFilter] = useState<EntryFilter>(EMPTY_FILTER);
+  const [forceFeedNonce, setForceFeedNonce] = useState(0);
+  const [journalToast, setJournalToast] = useState<{
+    message: string;
+    showAllButton?: boolean;
+  } | null>(null);
+
   const [refTradition, setRefTradition] = useState<Tradition | 'all'>('all');
   const [studioTradition, setStudioTradition] = useState<Tradition | 'all'>('all');
   const [studioPrefill, setStudioPrefill] = useState<StudioPrefill | null>(null);
@@ -120,6 +133,13 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
+  const handleShowAllEntries = useCallback(() => {
+    setFilter(EMPTY_FILTER);
+    setActiveTab('journal');
+    setForceFeedNonce((n) => n + 1);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
+
   const handleUpdateSettings = async (next: AppSettings) => {
     setSettings(next);
     await saveSettings(next);
@@ -173,9 +193,47 @@ export default function App() {
     setAddOpen(true);
   };
 
-  const handleLoadSampleSet = async () => {
-    await loadSamplePracticeSet();
+  const handleEntriesCreated = async (summary: AddEntryResultSummary) => {
     await refreshAll();
+    // Сбрасываем фильтры и переключаем на Журнал -> Лента, чтобы новые работы сразу были видны
+    setFilter(EMPTY_FILTER);
+    setActiveTab('journal');
+    setForceFeedNonce((n) => n + 1);
+
+    const dates = summary.entries.map((e) => e.date).filter(Boolean).sort();
+    const datesText =
+      dates.length === 0
+        ? ''
+        : dates[0] === dates[dates.length - 1]
+        ? formatShortDateRu(dates[0])
+        : `${formatShortDateRu(dates[0])} — ${formatShortDateRu(dates[dates.length - 1])}`;
+
+    const countWord = pluralize(summary.entries.length, 'работа', 'работы', 'работ');
+    const errorSuffix =
+      summary.failedCount > 0 ? ` · не декодировано: ${summary.failedCount}` : '';
+    const cancelSuffix = summary.cancelled ? ' (остановлено)' : '';
+
+    setJournalToast({
+      message: `Сохранено ${summary.entries.length} ${countWord}${datesText ? ` (даты: ${datesText})` : ''}${cancelSuffix}${errorSuffix}.`,
+      showAllButton: true,
+    });
+  };
+
+  const handleDeleteEntries = async (entryIds: string[]) => {
+    const res = await deleteEntriesAndMedia(entryIds);
+    await refreshAll();
+    if (selectedEntryId && entryIds.includes(selectedEntryId)) {
+      setSelectedEntryId(null);
+    }
+    setJournalToast({
+      message: `Удалено записей: ${res.deletedEntries} (файлов фото: ${res.deletedMedia}).`,
+    });
+  };
+
+  const handleDeleteDemoEntries = async () => {
+    const demoIds = entries.filter((e) => isDemoEntry(e)).map((e) => e.id);
+    if (demoIds.length === 0) return;
+    await handleDeleteEntries(demoIds);
   };
 
   const selectedEntry = entries.find((e) => e.id === selectedEntryId) ?? null;
@@ -217,7 +275,7 @@ export default function App() {
         />
       )}
 
-      {/* Top Bar (strictly single-row on desktop, compact on mobile) */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] pt-safe">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 lg:h-16 flex items-center justify-between gap-8">
           <button
@@ -291,18 +349,48 @@ export default function App() {
           )}
         </div>
 
+        {journalToast && activeTab === 'journal' && (
+          <div
+            role="status"
+            className="mb-4 p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-medium text-[var(--text)]">{journalToast.message}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {journalToast.showAllButton && (
+                <button
+                  type="button"
+                  onClick={handleShowAllEntries}
+                  className="min-h-[32px] px-3 rounded-xl bg-[#FF4D4D] text-white font-semibold"
+                >
+                  Показать все
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setJournalToast(null)}
+                aria-label="Скрыть уведомление"
+                className="min-w-[32px] min-h-[32px] rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'journal' && (
           <JournalView
             entries={entries}
             masters={masters}
             styles={INITIAL_STYLES}
             filter={filter}
+            forceFeedNonce={forceFeedNonce}
             onChangeFilter={setFilter}
             onOpenEntry={(entry) => setSelectedEntryId(entry.id)}
             onOpenAdd={() => setAddOpen(true)}
             onPeek={setPeekTarget}
             onLaunchStudio={handleLaunchStudio}
-            onLoadSampleSet={handleLoadSampleSet}
+            onDeleteEntries={handleDeleteEntries}
+            onDeleteDemoEntries={handleDeleteDemoEntries}
           />
         )}
 
@@ -336,6 +424,7 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onOpenInstallGuide={() => setInstallGuideOpen(true)}
             onDataImported={refreshAll}
+            onShowAllEntries={handleShowAllEntries}
           />
         )}
       </main>
@@ -356,7 +445,7 @@ export default function App() {
           setAddOpen(false);
           setAddPrefill(null);
         }}
-        onCreated={() => void refreshAll()}
+        onCreated={(summary) => void handleEntriesCreated(summary)}
       />
 
       {selectedEntry && (
@@ -369,7 +458,10 @@ export default function App() {
           onUpdated={(next) =>
             setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
           }
-          onDeleted={(id) => setEntries((prev) => prev.filter((e) => e.id !== id))}
+          onDeleted={(id) => {
+            setEntries((prev) => prev.filter((e) => e.id !== id));
+            void refreshAll();
+          }}
           onPeek={setPeekTarget}
           onComparePair={(id) => {
             setSelectedEntryId(null);

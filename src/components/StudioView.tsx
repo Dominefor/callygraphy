@@ -707,7 +707,7 @@ export function StudioView({
       <div className="py-12 px-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] text-center space-y-2">
         <h2 className="text-xl font-semibold">Студия ждёт ваши работы</h2>
         <p className="text-sm text-[var(--text-muted)] max-w-md mx-auto">
-          Добавьте хотя бы одну фотографию в Журнал (или загрузите учебный пример), чтобы собирать коллажи, анимации и сравнения.
+          Добавьте хотя бы одну фотографию в Журнал, чтобы собирать коллажи, анимации и сравнения.
         </p>
       </div>
     );

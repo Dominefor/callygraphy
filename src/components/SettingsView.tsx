@@ -1,7 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Download,
+  Eye,
   HardDrive,
   Monitor,
   Moon,
@@ -9,25 +14,31 @@ import {
   Smartphone,
   Sparkles,
   Sun,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { APP_VERSION, GITHUB_REPO_URL, REFERENCE_SOURCES } from '../data/catalog';
 import type {
   AppSettings,
+  ImportLogEntry,
   SealBorderStyle,
   SealLayout,
   SealShape,
   SealStyle,
   ThemeMode,
 } from '../types/models';
-import { formatBytes, formatDateRu } from '../utils/analytics';
+import { formatBytes, formatDateRu, formatShortDateRu, pluralize } from '../utils/analytics';
 import {
-  clearStrokeCache,
+  clearImportLogs,
+  type DetailedStorageBreakdown,
   exportBackupZip,
-  getSingleCachedStrokeCount,
-  getStorageStats,
+  formatImportLogsReport,
+  getDetailedStorageBreakdown,
+  getImportLogs,
   importBackupZip,
-  type StorageStats,
+  performSelectiveStorageCleanup,
+  type SelectiveCleanupOptions,
 } from '../utils/db';
 import {
   getSealTextForSystem,
@@ -44,15 +55,26 @@ interface SettingsViewProps {
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onOpenInstallGuide: () => void;
   onDataImported: () => Promise<void>;
+  onShowAllEntries: () => void;
 }
+
+const LOG_KIND_LABEL: Record<ImportLogEntry['kind'], string> = {
+  single: 'Одиночная / серия',
+  bulk: 'Массовый импорт',
+  extra: 'Доп. листы в запись',
+  reference: 'Образец в запись',
+};
 
 export function SettingsView({
   settings,
   onUpdateSettings,
   onOpenInstallGuide,
   onDataImported,
+  onShowAllEntries,
 }: SettingsViewProps) {
-  const [stats, setStats] = useState<StorageStats | null>(null);
+  const [breakdown, setBreakdown] = useState<DetailedStorageBreakdown | null>(null);
+  const [importLogs, setImportLogs] = useState<ImportLogEntry[]>([]);
+  const [logsExpanded, setLogsExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
@@ -62,7 +84,13 @@ export function SettingsView({
   const [updateInfo, setUpdateInfo] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [nameSystem, setNameSystem] = useState<'hanzi' | 'katakana' | 'hangul'>('hanzi');
-  const [cachedStrokes, setCachedStrokes] = useState<number>(0);
+
+  // Модальное окно выборочной очистки хранилища
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupOpts, setCleanupOpts] = useState<SelectiveCleanupOptions>({});
+  const [confirmOwnWipe, setConfirmOwnWipe] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+
   const zipInputRef = useRef<HTMLInputElement | null>(null);
 
   const nameSuggestion = useMemo(
@@ -72,13 +100,137 @@ export function SettingsView({
 
   const seal = settings.seal;
   const sealLen = (seal.text || '夢').trim().length;
-
   const isNative = Capacitor.isNativePlatform();
 
+  const refreshDiagnostics = useCallback(async () => {
+    const [b, logs] = await Promise.all([
+      getDetailedStorageBreakdown(),
+      getImportLogs(),
+    ]);
+    setBreakdown(b);
+    setImportLogs(logs);
+  }, []);
+
   useEffect(() => {
-    getStorageStats().then(setStats).catch(() => {});
-    getSingleCachedStrokeCount().then(setCachedStrokes).catch(() => {});
-  }, [settings.lastBackupAt]);
+    void refreshDiagnostics();
+  }, [refreshDiagnostics, settings.lastBackupAt]);
+
+  const openCleanupModal = async () => {
+    const latest = await getDetailedStorageBreakdown();
+    setBreakdown(latest);
+    setCleanupOpts({
+      deleteDemoEntries: latest.demoEntriesCount > 0,
+      deleteOrphanedMedia: latest.orphanedMediaCount > 0,
+      deleteStrokeData: false,
+      deleteMasterPhotos: false,
+      deleteAllOwnEntries: false,
+      clearPwaCaches: false,
+    });
+    setConfirmOwnWipe(false);
+    setCleanupOpen(true);
+  };
+
+  const cleanupPreview = useMemo(() => {
+    if (!breakdown) return { items: 0, bytes: 0, anySelected: false };
+    let items = 0;
+    let bytes = 0;
+    if (cleanupOpts.deleteDemoEntries) {
+      items += breakdown.demoEntriesCount;
+      bytes += breakdown.demoMediaBytes;
+    }
+    if (cleanupOpts.deleteOrphanedMedia) {
+      items += breakdown.orphanedMediaCount;
+      bytes += breakdown.orphanedMediaBytes;
+    }
+    if (cleanupOpts.deleteStrokeData) {
+      items += breakdown.strokeCharsCount;
+      bytes += breakdown.strokeApproxBytes;
+    }
+    if (cleanupOpts.deleteMasterPhotos) {
+      items += breakdown.masterPhotoCount;
+      bytes += breakdown.masterPhotoBytes;
+    }
+    if (cleanupOpts.deleteAllOwnEntries) {
+      items += breakdown.ownEntriesCount;
+      bytes += breakdown.ownMediaBytes;
+    }
+    if (cleanupOpts.clearPwaCaches) {
+      bytes += breakdown.pwaCacheBytes;
+    }
+    const anySelected = Boolean(
+      cleanupOpts.deleteDemoEntries ||
+        cleanupOpts.deleteOrphanedMedia ||
+        cleanupOpts.deleteStrokeData ||
+        cleanupOpts.deleteMasterPhotos ||
+        cleanupOpts.deleteAllOwnEntries ||
+        cleanupOpts.clearPwaCaches
+    );
+    return { items, bytes, anySelected };
+  }, [breakdown, cleanupOpts]);
+
+  const executeSelectiveCleanup = async () => {
+    if (!cleanupPreview.anySelected) return;
+    if (cleanupOpts.deleteAllOwnEntries && !confirmOwnWipe) {
+      setConfirmOwnWipe(true);
+      return;
+    }
+    setCleaning(true);
+    try {
+      const res = await performSelectiveStorageCleanup(cleanupOpts);
+      await onDataImported();
+      await refreshDiagnostics();
+      setCleanupOpen(false);
+      setConfirmOwnWipe(false);
+
+      const parts: string[] = [];
+      if (res.deletedEntries > 0) parts.push(`записей: ${res.deletedEntries}`);
+      if (res.deletedMedia > 0) parts.push(`файлов фото: ${res.deletedMedia}`);
+      if (res.clearedStrokes) parts.push('кэш иероглифов очищен');
+      if (res.clearedMasterPhotos > 0) parts.push(`фото мастеров: ${res.clearedMasterPhotos}`);
+      if (res.clearedPwaCaches) parts.push('кэш PWA сброшен');
+      setMessage(
+        parts.length > 0
+          ? `Очистка выполнена (${parts.join(', ')}).`
+          : 'Выбранные разделы уже пусты.'
+      );
+
+      if (cleanupOpts.clearPwaCaches && res.clearedPwaCaches) {
+        window.location.reload();
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Ошибка очистки хранилища');
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const handleCopyReport = async () => {
+    const text = formatImportLogsReport(importLogs, breakdown);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setMessage('Отчёт диагностики скопирован в буфер обмена.');
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try {
+      document.execCommand('copy');
+      setMessage('Отчёт диагностики скопирован в буфер обмена.');
+    } catch {
+      setMessage('Не удалось скопировать автоматически — разверните журнал и скопируйте вручную.');
+    } finally {
+      document.body.removeChild(ta);
+    }
+  };
 
   const handleExportZip = async () => {
     setBusy(true);
@@ -88,7 +240,7 @@ export function SettingsView({
       await shareOrDownloadBlob(blob, filename);
       setMessage(`Резервная копия создана: ${filename}`);
       await onDataImported();
-      setStats(await getStorageStats());
+      await refreshDiagnostics();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Ошибка создания резервной копии');
     } finally {
@@ -106,12 +258,11 @@ export function SettingsView({
         `Импортировано: ${result.entriesImported} записей, ${result.mediaImported} фото.`
       );
       await onDataImported();
-      setStats(await getStorageStats());
+      await refreshDiagnostics();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Не удалось прочитать архив .zip');
     } finally {
       setBusy(false);
-      if (zipInputRef.current) zipInputRef.current.value = '';
     }
   };
 
@@ -119,7 +270,9 @@ export function SettingsView({
     setUpdateInfo('Проверяю обновления...');
     if (isNative) {
       try {
-        const api = GITHUB_REPO_URL.replace('https://github.com/', 'https://api.github.com/repos/') + '/releases/latest';
+        const api =
+          GITHUB_REPO_URL.replace('https://github.com/', 'https://api.github.com/repos/') +
+          '/releases/latest';
         const res = await fetch(api);
         if (!res.ok) throw new Error('Release API unavailable');
         const data = (await res.json()) as { tag_name?: string; html_url?: string };
@@ -134,7 +287,6 @@ export function SettingsView({
       return;
     }
 
-    // Web / iPhone PWA: check Service Worker registration
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration();
@@ -196,7 +348,11 @@ export function SettingsView({
         type="file"
         accept=".zip,application/zip"
         className="hidden"
-        onChange={(e) => void handleImportZip(e.target.files?.[0] ?? null)}
+        onChange={(e) => {
+          const picked = e.target.files?.[0] ?? null;
+          e.target.value = '';
+          void handleImportZip(picked);
+        }}
       />
 
       {message && (
@@ -320,7 +476,6 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Раскладка для 2 знаков */}
         {sealLen === 2 && (
           <div className="space-y-1.5">
             <span className="text-xs text-[var(--text-muted)]">Раскладка 2 знаков</span>
@@ -351,7 +506,6 @@ export function SettingsView({
           </div>
         )}
 
-        {/* Стиль резки + Цвет пасты */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <span className="text-xs text-[var(--text-muted)]">Стиль резьбы</span>
@@ -414,7 +568,6 @@ export function SettingsView({
           </div>
         </div>
 
-        {/* Рамка + Фактура живого оттиска */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
           <div className="space-y-1.5">
             <span className="text-xs text-[var(--text-muted)]">Рамка</span>
@@ -463,7 +616,6 @@ export function SettingsView({
           </button>
         </div>
 
-        {/* Досужие печати — сяньчжан 閑章 */}
         <div className="space-y-2 pt-2 border-t border-[var(--divider)]">
           <div className="text-xs font-semibold text-[var(--text-muted)]">
             Досужие печати — сяньчжан <span lang="zh-Hant">閑章</span> (в 1 тап)
@@ -535,38 +687,109 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Storage & Backup */}
+      {/* Storage Diagnostics, Logs & Selective Cleanup */}
       <section className="p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-4">
-        <div className="flex items-start gap-3">
-          <HardDrive size={22} className="text-[var(--yume-red-text)] shrink-0 mt-0.5" />
-          <div>
-            <h2 className="text-lg font-semibold leading-tight">Хранилище и резервные копии</h2>
-            <p className="text-xs text-[var(--text-muted)] mt-1">
-              Все данные лежат локально в IndexedDB вашего устройства
-            </p>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <HardDrive size={22} className="text-[var(--yume-red-text)] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold leading-tight">Хранилище и резервные копии</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-1">
+                Прозрачная диагностика IndexedDB и кэша приложения на устройстве
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => void refreshDiagnostics()}
+            aria-label="Пересчитать статистику хранилища"
+            className="shrink-0 min-w-[38px] min-h-[38px] rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center"
+          >
+            <RefreshCw size={15} />
+          </button>
         </div>
 
-        {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-            <div className="p-3 rounded-2xl bg-[var(--bg)]">
-              <div className="text-[var(--text-muted)]">Записей</div>
-              <div className="text-lg font-semibold tabular-nums mt-0.5">{stats.entryCount}</div>
-            </div>
-            <div className="p-3 rounded-2xl bg-[var(--bg)]">
-              <div className="text-[var(--text-muted)]">Файлов фото</div>
-              <div className="text-lg font-semibold tabular-nums mt-0.5">{stats.mediaCount}</div>
-            </div>
-            <div className="p-3 rounded-2xl bg-[var(--bg)]">
-              <div className="text-[var(--text-muted)]">Занято</div>
-              <div className="text-lg font-semibold tabular-nums mt-0.5">
-                {formatBytes(stats.estimatedUsageBytes)}
+        {breakdown && (
+          <div className="space-y-2.5 text-xs">
+            {/* Карточка записей + Показать все без фильтров */}
+            <div className="p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[var(--text-muted)]">Записи в журнале</div>
+                <div className="text-sm font-semibold tabular-nums">
+                  Всего: {breakdown.totalEntriesCount}{' '}
+                  <span className="font-normal text-[var(--text-muted)]">
+                    (свои: {breakdown.ownEntriesCount}, тестовые примеры: {breakdown.demoEntriesCount})
+                  </span>
+                </div>
+                {breakdown.minDate && breakdown.maxDate && (
+                  <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    Даты: {formatShortDateRu(breakdown.minDate)} — {formatShortDateRu(breakdown.maxDate)}
+                  </div>
+                )}
               </div>
+              {breakdown.totalEntriesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onShowAllEntries}
+                  className="shrink-0 min-h-[36px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Eye size={14} />
+                  Показать все без фильтров
+                </button>
+              )}
             </div>
-            <div className="p-3 rounded-2xl bg-[var(--bg)]">
-              <div className="text-[var(--text-muted)]">Защита от очистки</div>
-              <div className="text-sm font-semibold mt-1">
-                {stats.persisted ? 'Активна' : 'Стандарт'}
+
+            {/* Подробная сетка категорий */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
+                <div className="text-[var(--text-muted)]">Файлы фото в media</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {breakdown.totalMediaCount} шт. · {formatBytes(breakdown.totalMediaBytes)}
+                </div>
+              </div>
+
+              <div
+                className={`p-3 rounded-2xl border ${
+                  breakdown.orphanedMediaCount > 0
+                    ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/50'
+                    : 'bg-[var(--bg)] border-[var(--divider)]'
+                }`}
+              >
+                <div className="text-[var(--text-muted)]">Осиротевшие файлы (без записи)</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {breakdown.orphanedMediaCount} шт. · {formatBytes(breakdown.orphanedMediaBytes)}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
+                <div className="text-[var(--text-muted)]">Образцы / портреты мастеров</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {breakdown.masterPhotoCount} шт. · {formatBytes(breakdown.masterPhotoBytes)}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
+                <div className="text-[var(--text-muted)]">Кэш иероглифов и пакеты черт</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {breakdown.strokeCharsCount} зн. · {formatBytes(breakdown.strokeApproxBytes)}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
+                <div className="text-[var(--text-muted)]">Кэш приложения (SW / шрифты)</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {formatBytes(breakdown.pwaCacheBytes)}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
+                <div className="text-[var(--text-muted)]">Всего по оценке браузера</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {formatBytes(breakdown.estimatedUsageBytes)}
+                  <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                    {' '}· {breakdown.persisted ? 'Защита активна' : 'Стандарт'}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -579,21 +802,17 @@ export function SettingsView({
               ? formatDateRu(new Date(settings.lastBackupAt).toISOString().slice(0, 10))
               : 'ещё не создавалась'}
           </span>
-          {cachedStrokes > 0 && (
-            <button
-              type="button"
-              onClick={async () => {
-                await clearStrokeCache();
-                setCachedStrokes(0);
-                setMessage('Кэш одиночных онлайн-иероглифов очищен (скачанные пакеты сохранены).');
-              }}
-              className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold text-[var(--text)] hover:border-[var(--divider-strong)]"
-            >
-              Очистить кэш черт ({cachedStrokes})
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void openCleanupModal()}
+            className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] text-xs font-semibold text-[#C82E2E] dark:text-[#FF8E8E] inline-flex items-center gap-1.5"
+          >
+            <Trash2 size={14} />
+            Очистить хранилище…
+          </button>
         </div>
 
+        {/* Резервные копии .zip */}
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
@@ -626,10 +845,92 @@ export function SettingsView({
           </button>
         </div>
 
+        {/* Раскрывающийся журнал последних загрузок и ошибок (iOS Safari диагностика) */}
+        <div className="rounded-2xl bg-[var(--bg)] border border-[var(--divider)] overflow-hidden">
+          <div className="flex items-center justify-between gap-2 p-3">
+            <button
+              type="button"
+              onClick={() => setLogsExpanded((v) => !v)}
+              aria-expanded={logsExpanded}
+              className="flex-1 text-left flex items-center gap-2 text-xs font-semibold min-h-[32px]"
+            >
+              {logsExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              <span>
+                Журнал последних загрузок / ошибок ({importLogs.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyReport()}
+              className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--divider)] text-[11px] font-semibold inline-flex items-center gap-1"
+            >
+              <Copy size={12} />
+              Скопировать отчёт
+            </button>
+          </div>
+
+          {logsExpanded && (
+            <div className="px-3 pb-3 pt-1 border-t border-[var(--divider)] space-y-2.5">
+              {importLogs.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)] py-2">
+                  Записей о загрузках пока нет. После выбора фотографий здесь появятся формат, размер и возможные ошибки декодирования.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {importLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-[11px] space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
+                        <span>{LOG_KIND_LABEL[log.kind]}</span>
+                        <span className="text-[var(--text-muted)] tabular-nums font-normal">
+                          {new Date(log.createdAt).toLocaleString('ru-RU')}
+                        </span>
+                      </div>
+                      <div className="tabular-nums text-[var(--text)]">
+                        Выбрано: {log.totalSelected} · Сохранено записей: {log.savedEntries} · Фото: {log.savedPhotos} · Ошибок: {log.failedCount}
+                        {log.cancelled ? ' · Остановлено' : ''}
+                      </div>
+                      {log.samples.length > 0 && (
+                        <div className="text-[var(--text-muted)] break-words">
+                          Файлы: {log.samples.map((s) => `${s.name} (${s.type || '?'}, ${formatBytes(s.size)})`).join(', ')}
+                        </div>
+                      )}
+                      {log.errors.length > 0 && (
+                        <div className="text-[#C82E2E] dark:text-[#FF8E8E] space-y-0.5 break-words">
+                          {log.errors.map((err, idx) => (
+                            <div key={idx}>
+                              <strong>{err.fileName}:</strong> {err.message}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {importLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await clearImportLogs();
+                    setImportLogs([]);
+                  }}
+                  className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)]"
+                >
+                  Очистить журнал диагностики
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         <StrokePacksManager
           mode="embedded"
           onPacksChanged={() => {
-            getStorageStats().then(setStats).catch(() => {});
+            void refreshDiagnostics();
           }}
         />
       </section>
@@ -734,6 +1035,195 @@ export function SettingsView({
           ))}
         </div>
       </section>
+
+      {/* Модальное окно выборочной очистки хранилища */}
+      {cleanupOpen && breakdown && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            if (!cleaning) setCleanupOpen(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Выборочная очистка хранилища"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-[calc(var(--safe-bottom)+1.25rem)] sm:pb-5 space-y-4 sheet-enter"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-semibold">Очистка хранилища</h3>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Отметьте только те разделы, которые хотите удалить с устройства
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => setCleanupOpen(false)}
+                aria-label="Закрыть окно очистки"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center shrink-0"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.deleteDemoEntries)}
+                  onChange={(e) =>
+                    setCleanupOpts((prev) => ({ ...prev, deleteDemoEntries: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#FF4D4D] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">Тестовые примеры</div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {breakdown.demoEntriesCount}{' '}
+                    {pluralize(breakdown.demoEntriesCount, 'запись', 'записи', 'записей')} ·{' '}
+                    {formatBytes(breakdown.demoMediaBytes)}
+                  </div>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.deleteOrphanedMedia)}
+                  onChange={(e) =>
+                    setCleanupOpts((prev) => ({ ...prev, deleteOrphanedMedia: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#FF4D4D] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">Осиротевшие файлы фото</div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {breakdown.orphanedMediaCount} шт. · {formatBytes(breakdown.orphanedMediaBytes)} (фото без привязки к записи)
+                  </div>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.deleteStrokeData)}
+                  onChange={(e) =>
+                    setCleanupOpts((prev) => ({ ...prev, deleteStrokeData: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#FF4D4D] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">Кэш иероглифов и скачанные пакеты черт</div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {breakdown.strokeCharsCount} зн. · {formatBytes(breakdown.strokeApproxBytes)}
+                  </div>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.deleteMasterPhotos)}
+                  onChange={(e) =>
+                    setCleanupOpts((prev) => ({ ...prev, deleteMasterPhotos: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#FF4D4D] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">Загруженные мной портреты / образцы мастеров</div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {breakdown.masterPhotoCount} шт. · {formatBytes(breakdown.masterPhotoBytes)}
+                  </div>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-2xl bg-[#FFF1F1] dark:bg-[#2C1B1C] border border-[#FF4D4D]/40 flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.deleteAllOwnEntries)}
+                  onChange={(e) => {
+                    setConfirmOwnWipe(false);
+                    setCleanupOpts((prev) => ({
+                      ...prev,
+                      deleteAllOwnEntries: e.target.checked,
+                    }));
+                  }}
+                  className="mt-0.5 w-4 h-4 accent-[#C82E2E] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-[#C82E2E] dark:text-[#FF8E8E]">
+                    Все мои записи и фотографии
+                  </div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {breakdown.ownEntriesCount}{' '}
+                    {pluralize(breakdown.ownEntriesCount, 'запись', 'записи', 'записей')} ·{' '}
+                    {formatBytes(breakdown.ownMediaBytes)}
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#C82E2E] dark:text-[#FF8E8E] mt-1 flex items-center gap-1">
+                    <AlertTriangle size={12} />
+                    Сначала сделайте экспорт .zip!
+                  </div>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cleanupOpts.clearPwaCaches)}
+                  onChange={(e) =>
+                    setCleanupOpts((prev) => ({ ...prev, clearPwaCaches: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#FF4D4D] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">Сбросить кэш PWA и перезагрузить</div>
+                  <div className="text-[var(--text-muted)] tabular-nums">
+                    {formatBytes(breakdown.pwaCacheBytes)} · не удаляет записи и фото дневника
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {confirmOwnWipe && cleanupOpts.deleteAllOwnEntries && (
+              <div className="p-3 rounded-2xl bg-[#C82E2E] text-white text-xs font-medium space-y-1">
+                <div>Подтвердите полное удаление всех ваших записей и фотографий из IndexedDB.</div>
+                <div className="opacity-90">Это действие нельзя отменить без резервной копии .zip.</div>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cleaning}
+                onClick={() => {
+                  setCleanupOpen(false);
+                  setConfirmOwnWipe(false);
+                }}
+                className="min-h-[46px] px-4 rounded-xl bg-[var(--surface)] text-sm font-medium"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={cleaning || !cleanupPreview.anySelected}
+                onClick={() => void executeSelectiveCleanup()}
+                className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#C82E2E] disabled:opacity-45 text-white text-sm font-semibold leading-tight tabular-nums"
+              >
+                {cleaning
+                  ? 'Очищаю...'
+                  : confirmOwnWipe && cleanupOpts.deleteAllOwnEntries
+                  ? 'Удалить все записи навсегда'
+                  : cleanupPreview.anySelected
+                  ? `Удалить выбранное (~${formatBytes(cleanupPreview.bytes)})`
+                  : 'Выберите пункты'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
