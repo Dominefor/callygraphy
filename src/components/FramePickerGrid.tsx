@@ -528,7 +528,7 @@ export function FramePickerGrid({
                     : 'bg-[var(--bg)] text-[var(--text)]'
                 }`}
               >
-                К разбору
+                На урок
               </button>
               <button
                 type="button"

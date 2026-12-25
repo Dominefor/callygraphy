@@ -1,17 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  Award,
   Check,
   CheckSquare,
+  ChevronRight,
   Film,
   Flag,
   Heart,
   Image as ImageIcon,
   LayoutGrid,
   ListChecks,
+  Loader2,
   Maximize2,
+  MoreHorizontal,
   Plus,
+  RotateCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +36,7 @@ import {
   type EntryFilter,
   filterEntries,
   formatDateRu,
+  formatMasterDateRange,
   formatMonthTitle,
   formatShortDateRu,
   getMonthKeys,
@@ -37,6 +44,8 @@ import {
   isUnsortedEntry,
   pluralize,
 } from '../utils/analytics';
+import { saveEntry } from '../utils/db';
+import { rotateMedia90 } from '../utils/rotateMedia';
 import { isDemoEntry } from '../utils/demoDetector';
 import {
   computeCommemorativeSeals,
@@ -50,6 +59,7 @@ import {
   getFeedKindNote,
   shouldShowKindNote,
 } from '../services/kindNotesService';
+import { useBackStackEntry } from '../hooks/useBackStack';
 import { triggerHaptic } from '../utils/haptics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { YumePatternStrip } from './brand/YumePatternStrip';
@@ -104,14 +114,20 @@ export function JournalView({
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [menuSheetOpen, setMenuSheetOpen] = useState(false);
+  const [sealsSheetOpen, setSealsSheetOpen] = useState(false);
+  const [unsortedStripDismissed, setUnsortedStripDismissed] = useState(false);
   const [selectedDayEntries, setSelectedDayEntries] = useState<{ date: string; list: JournalEntry[] } | null>(null);
 
-  // Режим массового выбора и удаления записей прямо в Журнале
+  // Режим массового выбора и пакетных операций
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [deletingBatch, setDeletingBatch] = useState(false);
+  const [batchProcessing, setBatchProcessing] = useState(false);
+  const [rotatingMediaIds, setRotatingMediaIds] = useState<Record<string, boolean>>({});
+  const [mediaRevMap, setMediaRevMap] = useState<Record<string, number>>({});
   const [confirmDeleteDemo, setConfirmDeleteDemo] = useState(false);
   const [deletingDemo, setDeletingDemo] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -119,10 +135,18 @@ export function JournalView({
   const [dailyNoteOpen, setDailyNoteOpen] = useState(false);
   const [feedNoteOffset, setFeedNoteOffset] = useState(0);
 
+  useBackStackEntry(filterSheetOpen, () => setFilterSheetOpen(false));
+  useBackStackEntry(menuSheetOpen, () => setMenuSheetOpen(false));
+  useBackStackEntry(sealsSheetOpen, () => setSealsSheetOpen(false));
+
   const showAmbientNotes = settings ? shouldShowKindNote(settings, 'ambient') : true;
   const favNoteIds = settings?.kindNotesFavorites ?? [];
   const dailyNote = useMemo(() => getDailyKindNote(), []);
   const commemorativeSeals = useMemo(() => computeCommemorativeSeals(entries), [entries]);
+  const unlockedSealsCount = useMemo(
+    () => commemorativeSeals.filter((s) => s.unlocked).length,
+    [commemorativeSeals]
+  );
 
   useEffect(() => {
     if (forceFeedNonce > 0) {
@@ -202,7 +226,8 @@ export function JournalView({
     (filter.styleId !== 'all' ? 1 : 0) +
     (filter.monumentQuery.trim() ? 1 : 0) +
     (filter.onlyNeedsReview ? 1 : 0) +
-    (filter.onlyUnsorted ? 1 : 0);
+    (filter.onlyUnsorted ? 1 : 0) +
+    (filter.onlyWithReference ? 1 : 0);
 
   const toggleTradition = (t: Tradition) => {
     const next = filter.traditions.includes(t)
@@ -240,6 +265,7 @@ export function JournalView({
       onlyFavorites: false,
       onlyNeedsReview: false,
       onlyUnsorted: false,
+      onlyWithReference: false,
     });
   };
 
@@ -257,6 +283,114 @@ export function JournalView({
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+  };
+
+  const handleCardToggleFavorite = async (entry: JournalEntry) => {
+    triggerHaptic(8);
+    const next: JournalEntry = {
+      ...entry,
+      favorite: !entry.favorite,
+      updatedAt: Date.now(),
+    };
+    await saveEntry(next);
+    onEntryUpdated?.(next);
+  };
+
+  const handleCardRotate = async (entry: JournalEntry) => {
+    const coverPhoto = getCoverPhoto(entry);
+    if (!coverPhoto?.mediaId || rotatingMediaIds[coverPhoto.mediaId]) return;
+    const mediaId = coverPhoto.mediaId;
+    triggerHaptic(8);
+    setRotatingMediaIds((prev) => ({ ...prev, [mediaId]: true }));
+    try {
+      const res = await rotateMedia90(mediaId, 90, {
+        qualityPreset: settings?.photoQuality ?? 'sharp',
+        entryId: entry.id,
+        photoEditState: coverPhoto.editState,
+      });
+      setMediaRevMap((prev) => ({ ...prev, [mediaId]: (prev[mediaId] ?? 0) + 1 }));
+      onEntryUpdated?.({
+        ...entry,
+        updatedAt: Date.now(),
+        photos: entry.photos.map((p) =>
+          p.id === coverPhoto.id
+            ? { ...p, editState: { ...(p.editState ?? {}), rotate: res.rotate } }
+            : p
+        ),
+      });
+    } catch {
+      // Keep UI clean; entry can still be opened and retried
+    } finally {
+      setRotatingMediaIds((prev) => {
+        const copy = { ...prev };
+        delete copy[mediaId];
+        return copy;
+      });
+    }
+  };
+
+  const handleBatchRotate = async () => {
+    if (selectedIds.length === 0 || batchProcessing) return;
+    triggerHaptic(10);
+    setBatchProcessing(true);
+    try {
+      const byId = new Map(entries.map((e) => [e.id, e]));
+      for (const id of selectedIds) {
+        const entry = byId.get(id);
+        if (!entry) continue;
+        const cover = getCoverPhoto(entry);
+        if (!cover?.mediaId) continue;
+        const mediaId = cover.mediaId;
+        setRotatingMediaIds((prev) => ({ ...prev, [mediaId]: true }));
+        try {
+          const res = await rotateMedia90(mediaId, 90, {
+            qualityPreset: settings?.photoQuality ?? 'sharp',
+            entryId: entry.id,
+            photoEditState: cover.editState,
+          });
+          setMediaRevMap((prev) => ({ ...prev, [mediaId]: (prev[mediaId] ?? 0) + 1 }));
+          onEntryUpdated?.({
+            ...entry,
+            updatedAt: Date.now(),
+            photos: entry.photos.map((p) =>
+              p.id === cover.id
+                ? { ...p, editState: { ...(p.editState ?? {}), rotate: res.rotate } }
+                : p
+            ),
+          });
+        } finally {
+          setRotatingMediaIds((prev) => {
+            const copy = { ...prev };
+            delete copy[mediaId];
+            return copy;
+          });
+        }
+      }
+    } finally {
+      setBatchProcessing(false);
+    }
+  };
+
+  const handleBatchToggleFlag = async (field: 'needsReview' | 'favorite') => {
+    if (selectedIds.length === 0 || batchProcessing) return;
+    triggerHaptic(8);
+    setBatchProcessing(true);
+    try {
+      const selectedEntries = entries.filter((e) => selectedIds.includes(e.id));
+      const allMarked = selectedEntries.length > 0 && selectedEntries.every((e) => e[field]);
+      const targetVal = !allMarked;
+      for (const entry of selectedEntries) {
+        const next: JournalEntry = {
+          ...entry,
+          [field]: targetVal,
+          updatedAt: Date.now(),
+        };
+        await saveEntry(next);
+        onEntryUpdated?.(next);
+      }
+    } finally {
+      setBatchProcessing(false);
+    }
   };
 
   const handleConfirmBatchDelete = async () => {
@@ -300,6 +434,9 @@ export function JournalView({
         (compareCandidate.photoId ?? '') === (coverPhoto?.id ?? '')
     );
 
+    const isCoverRotating = Boolean(coverMediaId && rotatingMediaIds[coverMediaId]);
+    const coverRefreshKey = coverMediaId ? (mediaRevMap[coverMediaId] ?? 0) : 0;
+
     return (
       <article
         key={entry.id}
@@ -321,6 +458,7 @@ export function JournalView({
           <MediaThumb
             mediaId={coverMediaId}
             variant="full"
+            refreshKey={coverRefreshKey}
             lazy
             overrideEditState={coverPhoto?.editState}
             alt={entry.monument || `Лист от ${entry.date}`}
@@ -369,13 +507,14 @@ export function JournalView({
           {(entry.favorite || entry.needsReview) && (
             <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
               {entry.favorite && (
-                <span className="w-7 h-7 rounded-full bg-[#FF4D4D] text-white flex items-center justify-center">
+                <span className="w-7 h-7 rounded-full bg-[#FF4D4D] text-white flex items-center justify-center shadow-sm">
                   <Heart size={13} fill="currentColor" />
                 </span>
               )}
               {entry.needsReview && (
-                <span className="w-7 h-7 rounded-full bg-[#F5BC2D] text-[#070102] flex items-center justify-center">
-                  <Flag size={13} fill="currentColor" />
+                <span className="h-7 px-2 rounded-full bg-[#F5BC2D] text-[#070102] text-[10px] font-bold inline-flex items-center gap-1 shadow-sm">
+                  <Flag size={11} fill="currentColor" />
+                  <span>На урок</span>
                 </span>
               )}
             </div>
@@ -441,28 +580,61 @@ export function JournalView({
             </p>
           )}
 
-          {onSelectForCompare && !selectMode && (
-            <div className="pt-1 flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => onSelectForCompare({ entryId: entry.id, photoId: coverPhoto?.id })}
-                aria-pressed={isCompareA}
-                aria-label={
-                  isCompareA
-                    ? `Снять выбор А: ${entry.monument || formatShortDateRu(entry.date)}`
-                    : compareCandidate
-                    ? `Сравнить как Б: ${entry.monument || formatShortDateRu(entry.date)}`
-                    : `Сравнить: ${entry.monument || formatShortDateRu(entry.date)}`
-                }
-                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
-                  isCompareA
-                    ? 'bg-[#FF4D4D] text-white'
-                    : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
-                }`}
-              >
-                <ArrowLeftRight size={13} />
-                {isCompareA ? 'Выбран А · Снять' : compareCandidate ? 'Сравнить как Б' : 'Сравнить'}
-              </button>
+          {!selectMode && (
+            <div className="pt-1.5 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void handleCardToggleFavorite(entry)}
+                  aria-pressed={entry.favorite}
+                  aria-label={entry.favorite ? 'Убрать из избранного' : 'В избранное'}
+                  className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors ${
+                    entry.favorite
+                      ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                      : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Heart size={14} fill={entry.favorite ? 'currentColor' : 'none'} />
+                </button>
+                {coverMediaId && (
+                  <button
+                    type="button"
+                    disabled={isCoverRotating}
+                    onClick={() => void handleCardRotate(entry)}
+                    aria-label="Повернуть кадр на 90°"
+                    className="w-9 h-9 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)] inline-flex items-center justify-center transition-colors disabled:opacity-60"
+                  >
+                    {isCoverRotating ? (
+                      <Loader2 size={14} className="animate-spin text-[#FF4D4D]" />
+                    ) : (
+                      <RotateCw size={14} />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {onSelectForCompare && (
+                <button
+                  type="button"
+                  onClick={() => onSelectForCompare({ entryId: entry.id, photoId: coverPhoto?.id })}
+                  aria-pressed={isCompareA}
+                  aria-label={
+                    isCompareA
+                      ? `Снять выбор А: ${entry.monument || formatShortDateRu(entry.date)}`
+                      : compareCandidate
+                      ? `Сравнить как Б: ${entry.monument || formatShortDateRu(entry.date)}`
+                      : `Сравнить: ${entry.monument || formatShortDateRu(entry.date)}`
+                  }
+                  className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                    isCompareA
+                      ? 'bg-[#FF4D4D] text-white'
+                      : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
+                  }`}
+                >
+                  <ArrowLeftRight size={13} />
+                  {isCompareA ? 'Выбран А · Снять' : compareCandidate ? 'Сравнить как Б' : 'Сравнить'}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -556,7 +728,226 @@ export function JournalView({
   };
 
   return (
-    <div className="space-y-5 pb-4 sm:pb-6">
+    <div className="space-y-3.5 sm:space-y-4 pb-4 sm:pb-6">
+      {/* Компактная iOS-шапка Журнала */}
+      <div className="space-y-2.5" data-testid="journal-compact-header">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text)]">
+            Журнал
+          </h1>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(6);
+                setFilterSheetOpen(true);
+              }}
+              aria-label={
+                activeFilterCount > 0 ? `Фильтры (активно: ${activeFilterCount})` : 'Фильтры'
+              }
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                activeFilterCount > 0
+                  ? 'bg-[var(--text)] text-[var(--bg)]'
+                  : 'bg-[var(--surface)] text-[var(--text)] border border-[var(--divider)]'
+              }`}
+            >
+              <SlidersHorizontal size={14} />
+              <span>Фильтры</span>
+              {activeFilterCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF4D4D] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(6);
+                setMenuSheetOpen(true);
+              }}
+              aria-label="Действия журнала"
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] inline-flex items-center justify-center transition-colors hover:border-[var(--divider-strong)]"
+            >
+              <MoreHorizontal size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Полноширинный segmented control */}
+        <div
+          className="w-full grid grid-cols-3 gap-1 p-1 bg-[var(--surface)] rounded-xl"
+          role="tablist"
+          aria-label="Режим просмотра журнала"
+        >
+          {(
+            [
+              { id: 'calendar', label: 'Календарь' },
+              { id: 'feed', label: 'Лента' },
+              { id: 'favorites', label: 'Избранное' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={viewMode === t.id}
+              onClick={() => {
+                setViewMode(t.id);
+                if (t.id === 'calendar') {
+                  setSelectMode(false);
+                  setSelectedIds([]);
+                  setConfirmBatchDelete(false);
+                }
+              }}
+              className={`min-h-[38px] px-2 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap text-center ${
+                viewMode === t.id
+                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Не более одной тонкой полоски под табами: активные фильтры ИЛИ подсказка по неразмеченным */}
+        {activeFilterCount > 0 ? (
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+            data-testid="active-filter-strip"
+          >
+            {filter.traditions.map((t) => {
+              const tMeta = TRADITION_META[t];
+              return (
+                <button
+                  key={`t-${t}`}
+                  type="button"
+                  onClick={() => toggleTradition(t)}
+                  style={{ backgroundColor: tMeta.color, color: '#070102' }}
+                  className="min-h-[30px] pl-1.5 pr-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <TraditionFlowerBadge tradition={t} size={16} />
+                  <span>{tMeta.label}</span>
+                  <X size={12} />
+                </button>
+              );
+            })}
+            {filter.masterIds.map((id) => {
+              const m = masters.find((x) => x.id === id);
+              if (!m) return null;
+              return (
+                <button
+                  key={`m-${id}`}
+                  type="button"
+                  onClick={() => toggleMaster(id)}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[var(--text)] text-[var(--bg)] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>{m.name}</span>
+                  <X size={12} />
+                </button>
+              );
+            })}
+            {filter.styleId !== 'all' && (() => {
+              const st = styles.find((s) => s.id === filter.styleId);
+              if (!st) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onChangeFilter({ ...filter, styleId: 'all' })}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--divider-strong)] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>{st.name}</span>
+                  <X size={12} />
+                </button>
+              );
+            })()}
+            {filter.monumentQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => onChangeFilter({ ...filter, monumentQuery: '' })}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--divider-strong)] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <span>«{filter.monumentQuery.trim()}»</span>
+                <X size={12} />
+              </button>
+            )}
+            {filter.onlyNeedsReview && (
+              <button
+                type="button"
+                onClick={() => onChangeFilter({ ...filter, onlyNeedsReview: false })}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[#F5BC2D] text-[#070102] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <span>На урок</span>
+                <X size={12} />
+              </button>
+            )}
+            {filter.onlyUnsorted && (
+              <button
+                type="button"
+                onClick={() => onChangeFilter({ ...filter, onlyUnsorted: false })}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[#FF4D4D] text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <span>Без метки</span>
+                <X size={12} />
+              </button>
+            )}
+            {filter.onlyWithReference && (
+              <button
+                type="button"
+                onClick={() => onChangeFilter({ ...filter, onlyWithReference: false })}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--surface)] border border-[var(--divider-strong)] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <span>С образцом</span>
+                <X size={12} />
+              </button>
+            )}
+            {activeFilterCount >= 2 && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="min-h-[30px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0"
+              >
+                Сбросить всё
+              </button>
+            )}
+          </div>
+        ) : (
+          unsortedEntries.length > 0 &&
+          !unsortedStripDismissed &&
+          !selectMode && (
+            <div
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] flex items-center justify-between gap-2 text-xs"
+              data-testid="unsorted-hint-strip"
+            >
+              <span className="text-[var(--text-muted)] truncate tabular-nums">
+                <strong className="text-[var(--text)]">{unsortedEntries.length}</strong>{' '}
+                {pluralize(unsortedEntries.length, 'лист', 'листа', 'листов')} без метки
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTriageOpen(true)}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-[var(--text)] text-[var(--bg)] text-[11px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap"
+                >
+                  <span>Разобрать</span>
+                  <ChevronRight size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUnsortedStripDismissed(true)}
+                  aria-label="Скрыть подсказку"
+                  className="w-7 h-7 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center justify-center"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )
+        )}
+      </div>
+
       {/* Ненавязчивый баннер, если в дневнике найдены старые тестовые примеры */}
       {demoEntries.length > 0 && (
         <div className="p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -599,311 +990,112 @@ export function JournalView({
         </div>
       )}
 
-      {/* Segmented switcher + review + filter + multi-select toggle */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div
-          className="w-full sm:w-auto grid grid-cols-3 gap-1 p-1 bg-[var(--surface)] rounded-xl"
-          role="tablist"
-          aria-label="Режим просмотра журнала"
-        >
-          {(
-            [
-              { id: 'calendar', label: 'Календарь' },
-              { id: 'feed', label: 'Лента' },
-              { id: 'favorites', label: 'Избранное' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={viewMode === t.id}
-              onClick={() => {
-                setViewMode(t.id);
-                if (t.id === 'calendar') {
-                  setSelectMode(false);
-                  setSelectedIds([]);
-                  setConfirmBatchDelete(false);
-                }
-              }}
-              className={`min-h-[40px] px-2 sm:px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap text-center ${
-                viewMode === t.id
-                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {viewMode !== 'calendar' && filtered.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectMode((v) => !v);
-                setSelectedIds([]);
-                setConfirmBatchDelete(false);
-              }}
-              aria-pressed={selectMode}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                selectMode
-                  ? 'bg-[#FF4D4D] text-white'
-                  : 'bg-[var(--surface)] text-[var(--text)]'
-              }`}
-            >
-              <CheckSquare size={14} />
-              {selectMode ? 'Готово' : 'Выбрать'}
-            </button>
-          )}
-
-          {unsortedEntries.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => onChangeFilter({ ...filter, onlyUnsorted: !filter.onlyUnsorted })}
-                aria-pressed={Boolean(filter.onlyUnsorted)}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors tabular-nums ${
-                  filter.onlyUnsorted
-                    ? 'bg-[#FF4D4D] text-white'
-                    : 'bg-[var(--surface)] text-[var(--text)] border border-[var(--divider-strong)]'
-                }`}
-              >
-                Не разобрано ({unsortedEntries.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTriageOpen(true)}
-                className="min-h-[40px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-              >
-                <ListChecks size={14} />
-                Разобрать по одной
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onChangeFilter({ ...filter, onlyNeedsReview: !filter.onlyNeedsReview })}
-            aria-pressed={filter.onlyNeedsReview}
-            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              filter.onlyNeedsReview
-                ? 'bg-[#F5BC2D] text-[#070102]'
-                : 'bg-[var(--surface)] text-[var(--text)]'
-            }`}
-          >
-            <Flag size={14} />
-            К разбору
-          </button>
-
-          {filtered.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic(8);
-                setExhibitionOpen(true);
-              }}
-              className="min-h-[40px] px-3 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Maximize2 size={14} />
-              Выставка
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowFilters((v) => !v)}
-            aria-expanded={showFilters}
-            className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-              showFilters || activeFilterCount > 0
-                ? 'bg-[var(--text)] text-[var(--bg)]'
-                : 'bg-[var(--surface)] text-[var(--text)]'
-            }`}
-          >
-            Фильтр{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-          </button>
-        </div>
-      </div>
-
-      {entries.length > 0 && !selectMode && (
+      {/* Полка памятных оттисков показывается в Журнале только если включена в Настройках */}
+      {entries.length > 0 && !selectMode && Boolean(settings?.showSealsInJournal) && (
         <CommemorativeSealsShelf seals={commemorativeSeals} />
       )}
 
       {/* Multi-select action bar */}
       {selectMode && viewMode !== 'calendar' && (
-        <div className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold tabular-nums">
-              Выбрано: {selectedIds.length}
-            </span>
+        <div className="p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold tabular-nums">
+                Выбрано: {selectedIds.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmBatchDelete(false);
+                  if (selectedIds.length === filtered.length) {
+                    setSelectedIds([]);
+                  } else {
+                    setSelectedIds(filtered.map((e) => e.id));
+                  }
+                }}
+                className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] font-medium"
+              >
+                {selectedIds.length === filtered.length ? 'Снять все' : 'Выбрать все'}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => {
+                setSelectMode(false);
+                setSelectedIds([]);
                 setConfirmBatchDelete(false);
-                if (selectedIds.length === filtered.length) {
-                  setSelectedIds([]);
-                } else {
-                  setSelectedIds(filtered.map((e) => e.id));
-                }
               }}
-              className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] font-medium"
+              className="min-h-[34px] px-3 rounded-lg bg-[var(--text)] text-[var(--bg)] font-semibold"
             >
-              {selectedIds.length === filtered.length ? 'Снять все' : 'Выбрать все'}
+              Готово
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {selectedIds.length > 0 && !confirmBatchDelete && (
+          {selectedIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmBatchDelete(true)}
-                className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold inline-flex items-center gap-1.5"
+                disabled={batchProcessing || deletingBatch}
+                onClick={() => void handleBatchRotate()}
+                className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                <Trash2 size={14} />
-                Удалить выбранные ({selectedIds.length})
+                {batchProcessing ? (
+                  <Loader2 size={14} className="animate-spin text-[#FF4D4D]" />
+                ) : (
+                  <RotateCw size={14} />
+                )}
+                ↻ 90°
               </button>
-            )}
-            {selectedIds.length > 0 && confirmBatchDelete && (
-              <>
-                <button
-                  type="button"
-                  disabled={deletingBatch}
-                  onClick={() => void handleConfirmBatchDelete()}
-                  className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold disabled:opacity-50"
-                >
-                  {deletingBatch ? 'Удаляю...' : `Точно удалить (${selectedIds.length})`}
-                </button>
-                <button
-                  type="button"
-                  disabled={deletingBatch}
-                  onClick={() => setConfirmBatchDelete(false)}
-                  className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-medium"
-                >
-                  Отмена
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Quick tradition switcher rail */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-        <button
-          type="button"
-          onClick={() => onChangeFilter({ ...filter, traditions: [], masterIds: [], styleId: 'all' })}
-          className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-            filter.traditions.length === 0
-              ? 'bg-[#FF4D4D] text-white'
-              : 'bg-[var(--surface)] text-[var(--text)]'
-          }`}
-        >
-          Все традиции
-        </button>
-        {TRADITIONS_ORDER.map((t) => {
-          const active = filter.traditions.includes(t);
-          const meta = TRADITION_META[t];
-          return (
-            <button
-              key={t}
-              type="button"
-              onClick={() => toggleTradition(t)}
-              aria-pressed={active}
-              style={active ? { backgroundColor: meta.color, color: '#070102' } : undefined}
-              className={`min-h-[40px] pl-2 pr-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
-                active ? '' : 'bg-[var(--surface)] text-[var(--text)]'
-              }`}
-            >
-              <TraditionFlowerBadge tradition={t} size={22} />
-              {meta.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Quick master pills */}
-      <div className="relative">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pr-8 rail-fade-mask">
-          <button
-            type="button"
-            onClick={() => onChangeFilter({ ...filter, masterIds: [] })}
-            aria-pressed={filter.masterIds.length === 0}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors border ${
-              filter.masterIds.length === 0
-                ? 'bg-[var(--text)] text-[var(--bg)] border-transparent'
-                : 'bg-[var(--surface)] text-[var(--text)] border-transparent'
-            }`}
-          >
-            Все мастера{filter.masterIds.length > 0 ? ` (${filter.masterIds.length})` : ''}
-          </button>
-          {availableMasters.map((m) => {
-            const active = filter.masterIds.includes(m.id);
-            const mMeta = TRADITION_META[m.tradition];
-            return (
               <button
-                key={m.id}
                 type="button"
-                onClick={() => toggleMaster(m.id)}
-                aria-pressed={active}
-                style={active ? { backgroundColor: mMeta.color, color: '#070102' } : undefined}
-                className={`min-h-[38px] px-3 rounded-xl text-xs whitespace-nowrap shrink-0 transition-colors border ${
-                  active
-                    ? 'border-transparent font-semibold'
-                    : 'bg-[var(--bg)] text-[var(--text)] border-[var(--divider-strong)] hover:bg-[var(--surface)] font-medium'
-                }`}
+                disabled={batchProcessing || deletingBatch}
+                onClick={() => void handleBatchToggleFlag('needsReview')}
+                className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                {m.name}
+                <Flag size={14} />
+                На урок
               </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Expanded style + monument filter panel */}
-      {showFilters && (
-        <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] space-y-3 animate-fade">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-xs text-[var(--text-muted)]">Стиль / почерк</span>
-              <select
-                value={filter.styleId}
-                onChange={(e) => onChangeFilter({ ...filter, styleId: e.target.value })}
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm text-[var(--text)]"
+              <button
+                type="button"
+                disabled={batchProcessing || deletingBatch}
+                onClick={() => void handleBatchToggleFlag('favorite')}
+                className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
               >
-                <option value="all">Все стили</option>
-                {availableStyles.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.nativeName})
-                  </option>
-                ))}
-              </select>
-            </label>
+                <Heart size={14} />
+                В избранное
+              </button>
 
-            <label className="space-y-1">
-              <span className="text-xs text-[var(--text-muted)]">Памятник / иероглиф / заметка</span>
-              <div className="relative">
-                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-                <input
-                  type="search"
-                  value={filter.monumentQuery}
-                  onChange={(e) => onChangeFilter({ ...filter, monumentQuery: e.target.value })}
-                  placeholder="Поиск, например Ланьтин или 永"
-                  className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-sm text-[var(--text)]"
-                />
-              </div>
-            </label>
-          </div>
-
-          {activeFilterCount > 0 && (
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              <X size={14} />
-              Сбросить все фильтры
-            </button>
+              {!confirmBatchDelete ? (
+                <button
+                  type="button"
+                  disabled={batchProcessing}
+                  onClick={() => setConfirmBatchDelete(true)}
+                  className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold inline-flex items-center gap-1.5 ml-auto disabled:opacity-50"
+                >
+                  <Trash2 size={14} />
+                  Удалить ({selectedIds.length})
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5 ml-auto">
+                  <button
+                    type="button"
+                    disabled={deletingBatch}
+                    onClick={() => void handleConfirmBatchDelete()}
+                    className="min-h-[36px] px-3 rounded-xl bg-[#C82E2E] text-white font-semibold disabled:opacity-50"
+                  >
+                    {deletingBatch ? 'Удаляю...' : `Точно удалить (${selectedIds.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingBatch}
+                    onClick={() => setConfirmBatchDelete(false)}
+                    className="min-h-[36px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] font-medium"
+                  >
+                    Отмена
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -917,6 +1109,10 @@ export function JournalView({
             : singleMaster.tradition === 'japan'
             ? 'bg-[#FDF2F4] dark:bg-[#2E2124] border-[#F0B4BF]/60 dark:border-[#F0B4BF]/35'
             : 'bg-[#EEF6FF] dark:bg-[#182534] border-[#43A0FF]/50 dark:border-[#43A0FF]/35';
+        const masterDateText = formatMasterDateRange(
+          singleMasterProgress.firstDate,
+          singleMasterProgress.lastDate
+        );
         return (
           <section
             data-tradition={singleMaster.tradition}
@@ -948,13 +1144,7 @@ export function JournalView({
                   {pluralize(singleMasterProgress.photoCount, 'лист', 'листа', 'листов')} ·{' '}
                   {singleMasterProgress.entryCount}{' '}
                   {pluralize(singleMasterProgress.entryCount, 'запись', 'записи', 'записей')}
-                  {singleMasterProgress.firstDate && singleMasterProgress.lastDate && (
-                    <>
-                      {' '}
-                      · {formatShortDateRu(singleMasterProgress.firstDate)} —{' '}
-                      {formatShortDateRu(singleMasterProgress.lastDate)}
-                    </>
-                  )}
+                  {masterDateText && <> · {masterDateText}</>}
                 </div>
               </div>
             </div>
@@ -1036,7 +1226,7 @@ export function JournalView({
             })()}
 
             {singleMasterProgress.chronologicalEntries.length > 0 && (
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 rail-fade-mask pr-6">
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
                 {singleMasterProgress.chronologicalEntries.map((e) => (
                   <button
                     key={e.id}
@@ -1591,6 +1781,429 @@ export function JournalView({
           masters={masters}
           onClose={() => setExhibitionOpen(false)}
         />
+      )}
+
+      {/* Bottom Sheet: Действия «•••» */}
+      {menuSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setMenuSheetOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Действия журнала"
+        >
+          <div
+            className="w-full sm:max-w-md bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-4 sm:p-5 pb-nav-safe space-y-2.5 sheet-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 bg-[var(--surface-2)] rounded-full mx-auto mb-1 sm:hidden" />
+            <div className="flex items-center justify-between px-1 pb-1">
+              <h2 className="text-base font-semibold">Действия</h2>
+              <button
+                type="button"
+                onClick={() => setMenuSheetOpen(false)}
+                aria-label="Закрыть меню"
+                className="min-w-[38px] min-h-[38px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setMenuSheetOpen(false);
+                  if (viewMode === 'calendar') setViewMode('feed');
+                  setSelectMode(true);
+                  setSelectedIds([]);
+                  setConfirmBatchDelete(false);
+                }}
+                className="w-full p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] hover:border-[var(--divider-strong)] flex items-center gap-3 text-left transition-colors"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                  <CheckSquare size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--text)]">
+                    Выбрать несколько…
+                  </span>
+                  <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                    Удалить, повернуть или пометить пачку записей
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {unsortedEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setMenuSheetOpen(false);
+                  setTriageOpen(true);
+                }}
+                className="w-full p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] hover:border-[var(--divider-strong)] flex items-center gap-3 text-left transition-colors"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#FF4D4D]/12 text-[#FF4D4D] flex items-center justify-center shrink-0">
+                  <ListChecks size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--text)] tabular-nums">
+                    Разобрать без метки ({unsortedEntries.length})
+                  </span>
+                  <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                    По одной карточке задать страну и мастера
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {entries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  setMenuSheetOpen(false);
+                  setExhibitionOpen(true);
+                }}
+                className="w-full p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] hover:border-[var(--divider-strong)] flex items-center gap-3 text-left transition-colors"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                  <Maximize2 size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--text)]">
+                    Слайдшоу работ
+                  </span>
+                  <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                    Полноэкранный просмотр любимых листов без лишнего интерфейса
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {entries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setMenuSheetOpen(false);
+                  setSealsSheetOpen(true);
+                }}
+                className="w-full p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] hover:border-[var(--divider-strong)] flex items-center gap-3 text-left transition-colors"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#A82424]/12 text-[#A82424] dark:text-[#FF8E8E] flex items-center justify-center shrink-0">
+                  <Award size={17} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--text)] tabular-nums">
+                    Памятные оттиски ({unlockedSealsCount}/{commemorativeSeals.length})
+                  </span>
+                  <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                    Тихие вехи вашей практики
+                  </span>
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(6);
+                onChangeFilter({ ...filter, onlyNeedsReview: !filter.onlyNeedsReview });
+                setMenuSheetOpen(false);
+              }}
+              aria-pressed={filter.onlyNeedsReview}
+              className={`w-full p-3 rounded-2xl border flex items-center gap-3 text-left transition-colors ${
+                filter.onlyNeedsReview
+                  ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/60'
+                  : 'bg-[var(--surface)] border-[var(--divider)] hover:border-[var(--divider-strong)]'
+              }`}
+            >
+              <span className="w-9 h-9 rounded-xl bg-[#F5BC2D] text-[#070102] flex items-center justify-center shrink-0">
+                <Flag size={16} fill="currentColor" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold text-[var(--text)]">
+                  Показать только «На разбор с учителем»
+                </span>
+                <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                  Листы, отмеченные флагом «На урок»
+                </span>
+              </span>
+              {filter.onlyNeedsReview && (
+                <Check size={16} className="text-[#070102] dark:text-[#F5BC2D] shrink-0" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Sheet: Фильтры */}
+      {filterSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setFilterSheetOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Фильтры журнала"
+        >
+          <div
+            className="w-full sm:max-w-lg max-h-[86dvh] flex flex-col bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] overflow-hidden sheet-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-[var(--divider)] flex items-center justify-between shrink-0">
+              <div>
+                <div className="w-10 h-1 bg-[var(--surface-2)] rounded-full mx-auto mb-2 sm:hidden" />
+                <h2 className="text-base font-semibold">Фильтры</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFilterSheetOpen(false)}
+                aria-label="Закрыть фильтры"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-5">
+              {/* Традиция */}
+              <div className="space-y-2">
+                <span className="text-xs font-semibold text-[var(--text-muted)]">Традиция</span>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFilter({ ...filter, traditions: [], masterIds: [], styleId: 'all' })
+                    }
+                    className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors ${
+                      filter.traditions.length === 0
+                        ? 'bg-[#FF4D4D] text-white'
+                        : 'bg-[var(--surface)] text-[var(--text)]'
+                    }`}
+                  >
+                    Все
+                  </button>
+                  {TRADITIONS_ORDER.map((t) => {
+                    const active = filter.traditions.includes(t);
+                    const meta = TRADITION_META[t];
+                    return (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => toggleTradition(t)}
+                        aria-pressed={active}
+                        style={active ? { backgroundColor: meta.color, color: '#070102' } : undefined}
+                        className={`min-h-[38px] pl-2 pr-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                          active ? '' : 'bg-[var(--surface)] text-[var(--text)]'
+                        }`}
+                      >
+                        <TraditionFlowerBadge tradition={t} size={20} />
+                        {meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Статус */}
+              <div className="space-y-2">
+                <span className="text-xs font-semibold text-[var(--text-muted)]">Статус</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFilter({
+                        ...filter,
+                        onlyNeedsReview: false,
+                        onlyUnsorted: false,
+                        onlyWithReference: false,
+                      })
+                    }
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold ${
+                      !filter.onlyNeedsReview && !filter.onlyUnsorted && !filter.onlyWithReference
+                        ? 'bg-[var(--text)] text-[var(--bg)]'
+                        : 'bg-[var(--surface)] text-[var(--text)]'
+                    }`}
+                  >
+                    Все
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFilter({ ...filter, onlyNeedsReview: !filter.onlyNeedsReview })
+                    }
+                    aria-pressed={filter.onlyNeedsReview}
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold ${
+                      filter.onlyNeedsReview
+                        ? 'bg-[#F5BC2D] text-[#070102]'
+                        : 'bg-[var(--surface)] text-[var(--text)]'
+                    }`}
+                  >
+                    На урок
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFilter({ ...filter, onlyUnsorted: !filter.onlyUnsorted })
+                    }
+                    aria-pressed={Boolean(filter.onlyUnsorted)}
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold ${
+                      filter.onlyUnsorted
+                        ? 'bg-[#FF4D4D] text-white'
+                        : 'bg-[var(--surface)] text-[var(--text)]'
+                    }`}
+                  >
+                    Без метки
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFilter({ ...filter, onlyWithReference: !filter.onlyWithReference })
+                    }
+                    aria-pressed={Boolean(filter.onlyWithReference)}
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold ${
+                      filter.onlyWithReference
+                        ? 'bg-[var(--text)] text-[var(--bg)]'
+                        : 'bg-[var(--surface)] text-[var(--text)]'
+                    }`}
+                  >
+                    С образцом
+                  </button>
+                </div>
+              </div>
+
+              {/* Мастер */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">Мастер</span>
+                  {filter.masterIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeFilter({ ...filter, masterIds: [] })}
+                      className="text-[11px] font-semibold text-[#FF4D4D]"
+                    >
+                      Сбросить ({filter.masterIds.length})
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableMasters.map((m) => {
+                    const active = filter.masterIds.includes(m.id);
+                    const mMeta = TRADITION_META[m.tradition];
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => toggleMaster(m.id)}
+                        aria-pressed={active}
+                        style={active ? { backgroundColor: mMeta.color, color: '#070102' } : undefined}
+                        className={`min-h-[36px] px-3 rounded-xl text-xs transition-colors border ${
+                          active
+                            ? 'border-transparent font-semibold'
+                            : 'bg-[var(--surface)] text-[var(--text)] border-[var(--divider)] font-medium'
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Почерк + Памятник */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">Почерк</span>
+                  <select
+                    value={filter.styleId}
+                    onChange={(e) => onChangeFilter({ ...filter, styleId: e.target.value })}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm text-[var(--text)]"
+                  >
+                    <option value="all">Все почерки</option>
+                    {availableStyles.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.nativeName})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">
+                    Памятник / иероглиф
+                  </span>
+                  <div className="relative">
+                    <Search
+                      size={15}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+                    />
+                    <input
+                      type="search"
+                      value={filter.monumentQuery}
+                      onChange={(e) => onChangeFilter({ ...filter, monumentQuery: e.target.value })}
+                      placeholder="Ланьтин, 永..."
+                      className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm text-[var(--text)]"
+                    />
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-5 pt-3 pb-nav-safe border-t border-[var(--divider)] flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={clearFilters}
+                disabled={activeFilterCount === 0}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--surface)] text-xs font-semibold disabled:opacity-40"
+              >
+                Сбросить всё
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterSheetOpen(false)}
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold tabular-nums"
+              >
+                Показать {filtered.length}{' '}
+                {pluralize(filtered.length, 'запись', 'записи', 'записей')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Sheet: Памятные оттиски */}
+      {sealsSheetOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSealsSheetOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Памятные оттиски"
+        >
+          <div
+            className="w-full sm:max-w-2xl max-h-[85dvh] flex flex-col bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] overflow-hidden sheet-enter"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-[var(--divider)] flex items-center justify-between shrink-0">
+              <h2 className="text-base font-semibold">Памятные оттиски</h2>
+              <button
+                type="button"
+                onClick={() => setSealsSheetOpen(false)}
+                aria-label="Закрыть памятные оттиски"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 pb-nav-safe">
+              <CommemorativeSealsShelf seals={commemorativeSeals} defaultExpanded />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

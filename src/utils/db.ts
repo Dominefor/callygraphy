@@ -110,6 +110,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     brush: [],
     ink: [],
   },
+  showSealsInJournal: false,
 };
 
 let dbPromise: Promise<IDBPDatabase<YumeDB>> | null = null;

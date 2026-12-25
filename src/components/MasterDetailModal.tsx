@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookOpen,
   Brush,
+  ChevronRight,
   Columns2,
   Quote,
   Sparkles,
@@ -217,54 +218,22 @@ export function MasterDetailModal({
         >
           <div className="w-10 h-1 bg-[var(--surface-2)] rounded-full mx-auto mb-3 sm:hidden" />
 
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <TraditionFlowerBadge tradition={master.tradition} size={42} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span
-                    className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold leading-tight"
-                    style={{ backgroundColor: meta.color, color: '#070102' }}
-                  >
-                    {meta.label}
-                  </span>
-                  <span className="text-xs text-[var(--text-muted)] truncate">{master.era}</span>
-                </div>
-                <h2 className="text-lg sm:text-xl font-semibold mt-1 leading-tight truncate">
-                  {master.name}{' '}
-                  <span className="font-medium text-[var(--text-muted)] text-base" lang={meta.lang}>
-                    {master.nativeName}
-                  </span>
-                </h2>
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <TraditionFlowerBadge tradition={master.tradition} size={36} />
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <span
+                  className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold leading-tight shrink-0"
+                  style={{ backgroundColor: meta.color, color: '#070102' }}
+                >
+                  {meta.label}
+                </span>
+                <span className="text-xs text-[var(--text-muted)] leading-snug">
+                  {master.era}
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {onChangeReaderFontSize && (
-                <div
-                  className="inline-flex items-center rounded-xl bg-[var(--surface)] border border-[var(--divider)] p-0.5"
-                  role="group"
-                  aria-label="Размер текста"
-                >
-                  <button
-                    type="button"
-                    onClick={() => stepFontSize(-1)}
-                    disabled={readerFontSize === 14}
-                    aria-label="Уменьшить шрифт"
-                    className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
-                  >
-                    A−
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => stepFontSize(1)}
-                    disabled={readerFontSize === 18}
-                    aria-label="Увеличить шрифт"
-                    className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
-                  >
-                    A+
-                  </button>
-                </div>
-              )}
               {onToggleMasterBookmark && (
                 <button
                   type="button"
@@ -293,6 +262,13 @@ export function MasterDetailModal({
               </button>
             </div>
           </div>
+
+          <h2 className="text-xl sm:text-2xl font-semibold mt-2 leading-snug break-words">
+            {master.name}{' '}
+            <span className="font-medium text-[var(--text-muted)] text-base" lang={meta.lang}>
+              {master.nativeName}
+            </span>
+          </h2>
 
           {/* 4 вкладки альбома */}
           <div
@@ -323,7 +299,36 @@ export function MasterDetailModal({
         </div>
 
         {/* Прокручиваемое тело вкладки */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5 pb-28 sm:pb-6 space-y-5 thin-scroll">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 pb-28 sm:pb-6 space-y-4 thin-scroll">
+          {onChangeReaderFontSize && (
+            <div className="flex items-center justify-end">
+              <div
+                className="inline-flex items-center rounded-xl bg-[var(--surface)] border border-[var(--divider)] p-0.5"
+                role="group"
+                aria-label="Размер текста"
+              >
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(-1)}
+                  disabled={readerFontSize === 14}
+                  aria-label="Уменьшить шрифт"
+                  className="w-8 h-7 rounded-lg text-[11px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
+                >
+                  A−
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(1)}
+                  disabled={readerFontSize === 18}
+                  aria-label="Увеличить шрифт"
+                  className="w-8 h-7 rounded-lg text-[11px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+          )}
+
           {tab === 'bio' && (
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row gap-4 items-start">
@@ -424,11 +429,10 @@ export function MasterDetailModal({
                   return null;
                 }
                 const renderChips = (items: typeof lineage.precursors) => (
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {items.map((link) => {
                       const target = allMasters.find((m) => m.id === link.id);
                       if (!target) return null;
-                      const tMeta = TRADITION_META[target.tradition];
                       return (
                         <button
                           key={link.id}
@@ -437,22 +441,26 @@ export function MasterDetailModal({
                             triggerHaptic(8);
                             onSelectOtherMaster?.(target.id);
                           }}
-                          className="inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] text-left transition-colors"
+                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] text-left transition-colors"
                         >
-                          <TraditionFlowerBadge tradition={target.tradition} size={18} />
-                          <span className="min-w-0">
-                            <span className="block text-xs font-semibold text-[var(--text)] leading-tight">
-                              {target.name}
+                          <span className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span className="mt-0.5 shrink-0">
+                              <TraditionFlowerBadge tradition={target.tradition} size={20} />
                             </span>
-                            {link.note && (
-                              <span className="block text-[10px] text-[var(--text-muted)] leading-tight mt-0.5 max-w-[200px] truncate">
-                                {link.note}
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-xs font-semibold text-[var(--text)] leading-snug">
+                                {target.name}
                               </span>
-                            )}
+                              {link.note && (
+                                <span className="block text-[11px] text-[var(--text-muted)] leading-snug mt-0.5 whitespace-normal break-words">
+                                  {link.note}
+                                </span>
+                              )}
+                            </span>
                           </span>
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: tMeta.color }}
+                          <ChevronRight
+                            size={15}
+                            className="text-[var(--text-muted)] shrink-0"
                             aria-hidden="true"
                           />
                         </button>

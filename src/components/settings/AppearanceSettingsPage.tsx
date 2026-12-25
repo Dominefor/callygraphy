@@ -114,6 +114,40 @@ export function AppearanceSettingsPage({
           })}
         </div>
       </section>
+
+      <section className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)]">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold">Показывать памятные оттиски в Журнале</h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
+              Когда выключено, вехи практики остаются доступны в меню Журнала «•••»
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings.showSealsInJournal)}
+            aria-label="Показывать памятные оттиски в Журнале"
+            onClick={() =>
+              void onUpdateSettings({
+                ...settings,
+                showSealsInJournal: !settings.showSealsInJournal,
+              })
+            }
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              settings.showSealsInJournal
+                ? 'bg-[#FF4D4D]'
+                : 'bg-[var(--bg)] border border-[var(--divider-strong)]'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                settings.showSealsInJournal ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

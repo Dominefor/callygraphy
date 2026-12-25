@@ -5,10 +5,14 @@ import { triggerHaptic } from '../utils/haptics';
 
 interface CommemorativeSealsShelfProps {
   seals: CommemorativeSeal[];
+  defaultExpanded?: boolean;
 }
 
-export function CommemorativeSealsShelf({ seals }: CommemorativeSealsShelfProps) {
-  const [expanded, setExpanded] = useState(false);
+export function CommemorativeSealsShelf({
+  seals,
+  defaultExpanded = false,
+}: CommemorativeSealsShelfProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const unlockedCount = seals.filter((s) => s.unlocked).length;
 
   return (

@@ -52,6 +52,7 @@ import {
   DEFAULT_EDIT_STATE,
 } from '../utils/image';
 import { mediaFieldToBlob, mediaFieldToBuffer } from '../utils/mediaStorage';
+import { rotateMedia90 } from '../utils/rotateMedia';
 import { formatDateRu } from '../utils/analytics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { FrameEditorModal } from './FrameEditorModal';
@@ -239,59 +240,18 @@ export function EntryDetailModal({
 
     rotateQueueRef.current = rotateQueueRef.current
       .then(async () => {
-        const rec = await getMedia(mediaId);
-        if (!rec) throw new Error('Файл изображения не найден в IndexedDB');
-
-        const sourceRaw =
-          rec.originalFullBuffer ??
-          rec.originalFullBlob ??
-          rec.fullBuffer ??
-          rec.fullBlob;
-        const sourceBlob = mediaFieldToBlob(sourceRaw, rec.meta.mimeType || 'image/jpeg');
-        if (!sourceBlob || sourceBlob.size <= 0) {
-          throw new Error('Не удалось прочитать исходный кадр для поворота');
-        }
-
-        const prevRotate = rec.meta.editState.rotate ?? 0;
-        const nextRotate = (((prevRotate + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270;
-        const nextEdit: PhotoEditState = {
-          ...DEFAULT_EDIT_STATE,
-          ...rec.meta.editState,
-          ...(activePhoto.editState ?? {}),
-          rotate: nextRotate,
-        };
-
-        const baked = await bakeGeometryToBlobs(sourceBlob, nextEdit, qualityPreset);
-        const [fullBuffer, thumbBuffer, originalFullBuffer] = await Promise.all([
-          baked.fullBlob.arrayBuffer(),
-          baked.thumbBlob.arrayBuffer(),
-          mediaFieldToBuffer(sourceRaw),
-        ]);
-
-        await saveMediaGeometryAtomic(
-          {
-            id: rec.id,
-            fullBuffer,
-            thumbBuffer,
-            originalFullBuffer,
-            meta: {
-              ...rec.meta,
-              width: baked.width,
-              height: baked.height,
-              editState: nextEdit,
-              geometryBaked: true,
-            },
-          },
-          entry.id,
-          { rotate: nextRotate }
-        );
+        const res = await rotateMedia90(mediaId, delta, {
+          qualityPreset,
+          entryId: entry.id,
+          photoEditState: activePhoto.editState,
+        });
 
         onUpdated({
           ...entry,
           updatedAt: Date.now(),
           photos: entry.photos.map((p) =>
             p.id === photoId
-              ? { ...p, editState: { ...(p.editState ?? {}), rotate: nextRotate } }
+              ? { ...p, editState: { ...(p.editState ?? {}), rotate: res.rotate } }
               : p
           ),
         });
@@ -635,7 +595,7 @@ export function EntryDetailModal({
                 onMarkedNeedsReview();
               }
             }}
-            aria-label={entry.needsReview ? 'Снять отметку «К разбору»' : 'Разобрать на уроке'}
+            aria-label={entry.needsReview ? 'Снять отметку «На урок»' : 'Отметить «На урок»'}
             aria-pressed={entry.needsReview}
             className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
               entry.needsReview

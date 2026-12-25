@@ -614,10 +614,15 @@ export default function App() {
               <Plus size={18} strokeWidth={2.5} />
               Добавить
             </button>
-            <span className="lg:hidden text-xs font-medium text-[var(--text-muted)] whitespace-nowrap">
-              {activeTraditionTheme !== 'all'
-                ? TRADITION_META[activeTraditionTheme].label
-                : 'Юмэ (夢)'}
+            <span className="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] whitespace-nowrap">
+              {activeTraditionTheme !== 'all' && (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: TRADITION_META[activeTraditionTheme].color }}
+                  aria-hidden="true"
+                />
+              )}
+              <span>Юмэ (夢)</span>
             </span>
           </div>
         </div>
@@ -657,8 +662,12 @@ export default function App() {
       />
 
       {/* Main Workspace */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 pb-content-safe lg:pb-12">
-        {!(activeTab === 'settings' && settingsSubpage !== null) && (
+      <main
+        className={`flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pb-content-safe lg:pb-12 ${
+          activeTab === 'journal' ? 'pt-3 sm:pt-5' : 'pt-5'
+        }`}
+      >
+        {activeTab !== 'journal' && !(activeTab === 'settings' && settingsSubpage !== null) && (
           <div className="mb-5 flex items-center justify-between gap-3">
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text)]">
               {pageTitle[activeTab]}

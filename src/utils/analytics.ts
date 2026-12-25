@@ -8,6 +8,7 @@ export interface EntryFilter {
   onlyFavorites: boolean;
   onlyNeedsReview: boolean;
   onlyUnsorted?: boolean;
+  onlyWithReference?: boolean;
 }
 
 export const EMPTY_FILTER: EntryFilter = {
@@ -18,6 +19,7 @@ export const EMPTY_FILTER: EntryFilter = {
   onlyFavorites: false,
   onlyNeedsReview: false,
   onlyUnsorted: false,
+  onlyWithReference: false,
 };
 
 export function isUnsortedEntry(entry: Pick<JournalEntry, 'tradition' | 'masterIds'>): boolean {
@@ -34,6 +36,7 @@ export function filterEntries(entries: JournalEntry[], filter: EntryFilter): Jou
     if (filter.onlyFavorites && !entry.favorite) return false;
     if (filter.onlyNeedsReview && !entry.needsReview) return false;
     if (filter.onlyUnsorted && !isUnsortedEntry(entry)) return false;
+    if (filter.onlyWithReference && !entry.referencePhotoId) return false;
     if (filter.traditions.length > 0) {
       if (entry.tradition === null || !filter.traditions.includes(entry.tradition)) {
         return false;
@@ -176,6 +179,18 @@ export function formatShortDateRu(ymd: string): string {
   const [y, m, d] = ymd.split('-').map(Number);
   if (!y || !m || !d || m < 1 || m > 12) return ymd;
   return `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+}
+
+export function formatMasterDateRange(
+  firstDate: string | null,
+  lastDate: string | null
+): string {
+  if (!firstDate && !lastDate) return '';
+  if (firstDate && lastDate) {
+    if (firstDate === lastDate) return formatShortDateRu(firstDate);
+    return `${formatShortDateRu(firstDate)} — ${formatShortDateRu(lastDate)}`;
+  }
+  return formatShortDateRu((firstDate ?? lastDate)!);
 }
 
 export function selectPresetEntries(

@@ -235,6 +235,7 @@ export interface AppSettings {
   kindNotesMode?: 'all' | 'afterUploadOnly' | 'off';
   kindNotesFavorites?: string[];
   kindNotesBags?: Record<string, string[]>;
+  showSealsInJournal?: boolean;
 }
 
 export interface StudioCompareTarget {

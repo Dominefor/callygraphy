@@ -3,9 +3,8 @@ import { Check, ChevronLeft, ChevronRight, RotateCw, X } from 'lucide-react';
 import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import type { JournalEntry, MasterProfile, Tradition } from '../types/models';
 import { formatDateRu } from '../utils/analytics';
-import { getMedia, saveEntry, saveMediaGeometryAtomic } from '../utils/db';
-import { bakeGeometryToBlobs, DEFAULT_EDIT_STATE } from '../utils/image';
-import { mediaFieldToBlob } from '../utils/mediaStorage';
+import { saveEntry } from '../utils/db';
+import { rotateMedia90 } from '../utils/rotateMedia';
 import { useBackStackEntry } from '../hooks/useBackStack';
 import { triggerHaptic } from '../utils/haptics';
 import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
@@ -120,43 +119,19 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
 
     rotateQueueRef.current = rotateQueueRef.current
       .then(async () => {
-        const rec = await getMedia(targetMediaId);
-        if (!rec) throw new Error('Файл фотографии не найден');
-        const srcBlob = mediaFieldToBlob(
-          rec.fullBuffer ?? rec.fullBlob,
-          rec.meta.mimeType || 'image/jpeg'
-        );
-        if (!srcBlob) throw new Error('Не удалось прочитать байты фото');
-        const rotated = await bakeGeometryToBlobs(srcBlob, {
-          ...DEFAULT_EDIT_STATE,
-          ...rec.meta.editState,
-          rotate: 90,
+        const res = await rotateMedia90(targetMediaId, 90, {
+          entryId: currentEntry.id,
+          photoEditState: coverPhoto.editState,
         });
-        const [thumbBuffer, fullBuffer] = await Promise.all([
-          rotated.thumbBlob.arrayBuffer(),
-          rotated.fullBlob.arrayBuffer(),
-        ]);
-        await saveMediaGeometryAtomic(
-          {
-            id: rec.id,
-            thumbBuffer,
-            fullBuffer,
-            originalFullBuffer: rec.originalFullBuffer,
-            meta: {
-              ...rec.meta,
-              width: rotated.width,
-              height: rotated.height,
-              editState: {
-                ...DEFAULT_EDIT_STATE,
-                ...rec.meta.editState,
-                rotate: 0,
-              },
-              geometryBaked: true,
-            },
-          },
-          currentEntry.id,
-          { rotate: 0 }
-        );
+        onEntryUpdated({
+          ...currentEntry,
+          updatedAt: Date.now(),
+          photos: currentEntry.photos.map((p) =>
+            p.id === coverPhoto.id
+              ? { ...p, editState: { ...(p.editState ?? {}), rotate: res.rotate } }
+              : p
+          ),
+        });
         setRotateTick((t) => t + 1);
       })
       .catch((err) => {

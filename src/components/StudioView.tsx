@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  ChevronsUpDown,
   Download,
   Film,
   Grid2x2,
@@ -292,6 +293,15 @@ export function StudioView({
     readLastExportStyle()
   );
   const [exhibitionOpen, setExhibitionOpen] = useState(false);
+
+  // Компактный sticky-предпросмотр и 4 вкладки в Анимации и Коллаже
+  const [animTab, setAnimTab] = useState<'frames' | 'transition' | 'style' | 'export'>('frames');
+  const [collageTab, setCollageTab] = useState<'frames' | 'layout' | 'style' | 'export'>('frames');
+  const [animPreviewExpanded, setAnimPreviewExpanded] = useState(false);
+  const [collagePreviewExpanded, setCollagePreviewExpanded] = useState(false);
+  const [jumpToTransitionTick, setJumpToTransitionTick] = useState(0);
+  const animPreviewFrameIdxRef = useRef<number>(0);
+  const lastHandledJumpTickRef = useRef<number>(0);
 
   const quietProgressNote = useMemo(() => {
     const list = getKindNotesByCategory('progress');
@@ -659,13 +669,25 @@ export function StudioView({
     const transDur = isSmooth && frames.length > 1 ? Math.min(480, speedMs * 0.46) : 0;
     const titleDur = titleCard ? 1200 : 0;
 
+    let initialOffsetMs = 0;
+    if (jumpToTransitionTick !== lastHandledJumpTickRef.current) {
+      lastHandledJumpTickRef.current = jumpToTransitionTick;
+      const curIdx = Math.max(0, Math.min(frames.length - 1, animPreviewFrameIdxRef.current));
+      const startIdx =
+        frames.length > 1 && titleCard && curIdx === frames.length - 1 ? 0 : curIdx;
+      if (frames.length > 1) {
+        const jumpLocal = transDur > 0 ? Math.max(0, speedMs - transDur) : Math.round(speedMs * 0.72);
+        initialOffsetMs = startIdx * speedMs + jumpLocal;
+      }
+    }
+
     const tick = (now: number) => {
       const liveFrames = loadedFramesRef.current;
       if (liveFrames.length === 0) {
         raf = requestAnimationFrame(tick);
         return;
       }
-      const elapsed = Math.max(0, now - start);
+      const elapsed = Math.max(0, now - start) + initialOffsetMs;
       const bodyDuration = liveFrames.length * speedMs;
       const totalDuration = bodyDuration + titleDur;
       const cycle = elapsed % totalDuration;
@@ -677,6 +699,7 @@ export function StudioView({
       }
 
       const idx = Math.min(liveFrames.length - 1, Math.floor(cycle / speedMs));
+      animPreviewFrameIdxRef.current = idx;
       const local = cycle - idx * speedMs;
       const isLast = idx === liveFrames.length - 1;
       const cur = liveFrames[idx];
@@ -717,6 +740,7 @@ export function StudioView({
     showSeal,
     settings.seal,
     settings.theme,
+    jumpToTransitionTick,
   ]);
 
   const describeCompareSlot = (slot: CompareSlot | null): {
@@ -1205,7 +1229,7 @@ export function StudioView({
             className="min-h-[42px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <Maximize2 size={14} />
-            Выставка
+            Слайдшоу
           </button>
         )}
       </div>
@@ -1219,433 +1243,618 @@ export function StudioView({
 
       {/* COLLAGE TAB */}
       {subTab === 'collage' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-6 space-y-3">
-            <div className="p-3 rounded-2xl bg-[var(--surface)] flex items-center justify-center min-h-[320px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          {/* Закреплённый живой предпросмотр коллажа */}
+          <div
+            className="lg:col-span-6 sticky top-[calc(3.5rem+var(--safe-top))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
+            data-testid="studio-sticky-preview"
+          >
+            <div className="p-2.5 sm:p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center gap-2">
               <canvas
                 ref={collageCanvasRef}
                 data-testid="collage-canvas"
-                className="max-w-full max-h-[60vh] rounded-xl shadow-sm bg-white"
+                className={`max-w-full w-auto h-auto rounded-xl shadow-sm bg-white transition-[max-height] ${
+                  collagePreviewExpanded ? 'max-h-[52vh]' : 'max-h-[215px] lg:max-h-[56vh]'
+                }`}
               />
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void handleExportCollage()}
-                disabled={selectedCandidates.length === 0}
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-              >
-                <Share2 size={17} />
-                Сохранить коллаж (PNG)
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutVariant((v) => (v === 0 ? 1 : 0))}
-                className="min-h-[48px] px-4 rounded-xl bg-[var(--surface)] text-sm font-medium"
-              >
-                Вариант сетки
-              </button>
+              <div className="w-full flex items-center justify-between gap-2 pt-0.5 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-semibold tabular-nums text-[var(--text)]">
+                    Кадров: {selectedCandidates.length}
+                  </span>
+                  <span className="text-[var(--text-muted)]">· {format}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLayoutVariant((v) => (v === 0 ? 1 : 0))}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold"
+                  >
+                    Сетка {layoutVariant + 1}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCollagePreviewExpanded((v) => !v)}
+                    aria-expanded={collagePreviewExpanded}
+                    aria-label={
+                      collagePreviewExpanded ? 'Свернуть предпросмотр' : 'Развернуть предпросмотр'
+                    }
+                    className="lg:hidden w-[34px] h-[34px] rounded-lg bg-[var(--bg)] border border-[var(--divider)] inline-flex items-center justify-center"
+                  >
+                    <ChevronsUpDown size={15} />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="lg:col-span-6 space-y-5">
-            {renderFormatAndPicker()}
-
-            <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
-              <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[var(--text-muted)]">Фон коллажа</span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {(
-                    [
-                      { id: 'white', label: 'Белый' },
-                      { id: 'yume', label: 'Модуль Юмэ' },
-                      { id: 'dark', label: 'Тёмная тушь' },
-                      { id: 'tradition', label: 'Традиция' },
-                    ] as const
-                  ).map((bg) => (
-                    <button
-                      key={bg.id}
-                      type="button"
-                      onClick={() => setBgMode(bg.id)}
-                      className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold ${
-                        bgMode === bg.id
-                          ? 'bg-[var(--text)] text-[var(--bg)]'
-                          : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {bg.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="block space-y-1">
-                <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
-                  <span>Отступы</span>
-                  <span>{padding} px</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={64}
-                  value={padding}
-                  onChange={(e) => setPadding(Number(e.target.value))}
-                  className="w-full accent-[#FF4D4D]"
-                />
-              </label>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  value={headerTitle}
-                  onChange={(e) => setHeaderTitle(e.target.value)}
-                  placeholder="Заголовок (например: Ван Сичжи)"
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
-                />
-                <input
-                  type="text"
-                  value={headerSubtitle}
-                  onChange={(e) => setHeaderSubtitle(e.target.value)}
-                  placeholder="Подпись (например: Осень–зима 2026)"
-                  className="min-h-[42px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
+          {/* 4 компактных раздела настроек коллажа */}
+          <div className="lg:col-span-6 space-y-4">
+            <div
+              className="flex sm:grid sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--surface)]"
+              role="tablist"
+              aria-label="Настройки коллажа"
+            >
+              {(
+                [
+                  { id: 'frames', label: 'Кадры' },
+                  { id: 'layout', label: 'Макет' },
+                  { id: 'style', label: 'Оформление' },
+                  { id: 'export', label: 'Экспорт' },
+                ] as const
+              ).map((tabItem) => (
                 <button
+                  key={tabItem.id}
                   type="button"
-                  onClick={() => setShowDates((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
-                    showDates ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                  role="tab"
+                  aria-selected={collageTab === tabItem.id}
+                  onClick={() => setCollageTab(tabItem.id)}
+                  className={`${
+                    tabItem.id === 'style' ? 'flex-[1.38]' : 'flex-1'
+                  } sm:flex-initial min-h-[38px] px-1 sm:px-2 rounded-lg text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                    collageTab === tabItem.id
+                      ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
-                  {showDates && <Check size={14} />}
-                  Даты
+                  {tabItem.label}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSeal((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
-                    showSeal ? 'bg-[#C92A2A] text-white' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {showSeal && <Check size={14} />}
-                  Красная печать
-                </button>
-                {showSeal && (
-                  <select
-                    value={sealCorner}
-                    onChange={(e) => setSealCorner(e.target.value as 'br' | 'bl' | 'tr' | 'tl')}
-                    className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
-                  >
-                    <option value="br">Справа внизу</option>
-                    <option value="bl">Слева внизу</option>
-                    <option value="tr">Справа вверху</option>
-                    <option value="tl">Слева вверху</option>
-                  </select>
-                )}
-              </div>
+              ))}
             </div>
+
+            {collageTab === 'frames' && renderFormatAndPicker()}
+
+            {collageTab === 'layout' && (
+              <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">Вариант сетки</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([0, 1] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        aria-pressed={layoutVariant === v}
+                        onClick={() => setLayoutVariant(v)}
+                        className={`min-h-[42px] rounded-xl text-xs font-semibold transition-colors ${
+                          layoutVariant === v
+                            ? 'bg-[var(--text)] text-[var(--bg)]'
+                            : 'bg-[var(--bg)] text-[var(--text)] border border-[var(--divider)]'
+                        }`}
+                      >
+                        Сетка {v + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="block space-y-1.5">
+                  <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
+                    <span>Отступы между кадрами</span>
+                    <span>{padding} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={64}
+                    value={padding}
+                    onChange={(e) => setPadding(Number(e.target.value))}
+                    className="w-full accent-[#FF4D4D]"
+                  />
+                </label>
+              </div>
+            )}
+
+            {collageTab === 'style' && (
+              <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">Фон коллажа</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'white', label: 'Белый' },
+                        { id: 'yume', label: 'Модуль Юмэ' },
+                        { id: 'dark', label: 'Тёмная тушь' },
+                        { id: 'tradition', label: 'Традиция' },
+                      ] as const
+                    ).map((bg) => (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        onClick={() => setBgMode(bg.id)}
+                        className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold ${
+                          bgMode === bg.id
+                            ? 'bg-[var(--text)] text-[var(--bg)]'
+                            : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {bg.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={headerTitle}
+                    onChange={(e) => setHeaderTitle(e.target.value)}
+                    placeholder="Заголовок (например: Ван Сичжи)"
+                    className="min-h-[42px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={headerSubtitle}
+                    onChange={(e) => setHeaderSubtitle(e.target.value)}
+                    placeholder="Подпись (например: Осень–зима 2026)"
+                    className="min-h-[42px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowDates((v) => !v)}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                      showDates ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {showDates && <Check size={14} />}
+                    Даты
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSeal((v) => !v)}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                      showSeal ? 'bg-[#C92A2A] text-white' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {showSeal && <Check size={14} />}
+                    Красная печать
+                  </button>
+                  {showSeal && (
+                    <select
+                      value={sealCorner}
+                      onChange={(e) => setSealCorner(e.target.value as 'br' | 'bl' | 'tr' | 'tl')}
+                      className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                    >
+                      <option value="br">Справа внизу</option>
+                      <option value="bl">Слева внизу</option>
+                      <option value="tr">Справа вверху</option>
+                      <option value="tl">Слева вверху</option>
+                    </select>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {collageTab === 'export' && (
+              <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-3">
+                <div className="text-xs text-[var(--text-muted)] tabular-nums">
+                  Формат {format} · Кадров: {selectedCandidates.length}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportCollage()}
+                  disabled={selectedCandidates.length === 0}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Share2 size={17} />
+                  Сохранить коллаж (PNG)
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {/* ANIMATION TAB */}
-      {subTab === 'animation' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-6 space-y-3">
-            <div className="p-3 rounded-2xl bg-[var(--surface)] flex flex-col items-center gap-3">
-              <canvas
-                ref={animCanvasRef}
-                data-testid="animation-canvas"
-                className="max-w-full max-h-[55vh] rounded-xl bg-white"
-              />
-              <button
-                type="button"
-                onClick={() => setAnimPlaying((p) => !p)}
-                className="min-h-[42px] px-4 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-2"
-              >
-                {animPlaying ? <Pause size={15} /> : <Play size={15} />}
-                {animPlaying ? 'Пауза' : 'Воспроизвести'}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={exportProgress !== null || selectedCandidates.length === 0}
-                onClick={() => void handleExportGif()}
-                className="min-h-[50px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-              >
-                <Download size={17} />
-                Экспорт GIF
-              </button>
-              <button
-                type="button"
-                disabled={exportProgress !== null || selectedCandidates.length === 0}
-                onClick={() => void handleExportMp4()}
-                className="min-h-[50px] px-4 py-1.5 rounded-xl bg-[var(--text)] disabled:opacity-50 text-[var(--bg)] text-left inline-flex items-center justify-center gap-2"
-              >
-                <Film size={17} className="shrink-0" />
-                <div className="leading-tight">
-                  <div className="text-sm font-semibold">Экспорт MP4</div>
-                  <div className="text-[10px] opacity-80">Рекомендуем для VK, TG и сторис</div>
-                </div>
-              </button>
-            </div>
-
-            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed px-1">
-              Для автоплея в VK: нажмите «Сохранить изображение / видео» в Фото и прикрепите из галереи — прямая отправка GIF в VK прикрепляет его как документ.
-            </p>
-
-            {/* Умная карточка результата анимации + контроль веса для VK / TG */}
-            {lastAnimExport && (
-              <div
-                className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
-                  lastAnimExport.kind === 'gif' && lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
-                    ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/60'
-                    : 'bg-[var(--surface)] border-[var(--divider)]'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold tabular-nums">
-                    Готово: {lastAnimExport.filename} ·{' '}
-                    <span
-                      className={
-                        lastAnimExport.kind === 'gif' &&
-                        lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
-                          ? 'text-[#A66E00] dark:text-[#F8D46E]'
-                          : 'text-[var(--text)]'
-                      }
+      {subTab === 'animation' && (() => {
+        const currentTransitionMeta = ANIMATION_TRANSITION_META.find(
+          (t) => t.id === transitionStyle
+        );
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+            {/* Закреплённый живой предпросмотр анимации */}
+            <div
+              className="lg:col-span-6 sticky top-[calc(3.5rem+var(--safe-top))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
+              data-testid="studio-sticky-preview"
+            >
+              <div className="p-2.5 sm:p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center gap-2">
+                <canvas
+                  ref={animCanvasRef}
+                  data-testid="animation-canvas"
+                  className={`max-w-full w-auto h-auto rounded-xl bg-white transition-[max-height] ${
+                    animPreviewExpanded ? 'max-h-[52vh]' : 'max-h-[215px] lg:max-h-[54vh]'
+                  }`}
+                />
+                <div className="w-full flex items-center justify-between gap-2 pt-0.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setAnimPlaying((p) => !p)}
+                      aria-label={animPlaying ? 'Пауза' : 'Воспроизвести'}
+                      aria-pressed={animPlaying}
+                      className="min-h-[34px] px-3 rounded-lg bg-[var(--bg)] border border-[var(--divider)] font-semibold inline-flex items-center gap-1.5 shrink-0"
                     >
-                      {formatBytes(lastAnimExport.sizeBytes)}
+                      {animPlaying ? <Pause size={13} /> : <Play size={13} />}
+                      <span>{animPlaying ? 'Пауза' : 'Играть'}</span>
+                    </button>
+                    <span className="text-[11px] font-semibold tabular-nums text-[var(--text)] shrink-0">
+                      Кадров: {selectedCandidates.length}
                     </span>
+                    {currentTransitionMeta && (
+                      <span className="text-[11px] text-[var(--text-muted)] truncate">
+                        · {currentTransitionMeta.shortLabel}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => void shareOrDownloadBlob(lastAnimExport.blob, lastAnimExport.filename)}
-                    className="min-h-[34px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] text-xs font-semibold inline-flex items-center gap-1.5"
+                    onClick={() => setAnimPreviewExpanded((v) => !v)}
+                    aria-expanded={animPreviewExpanded}
+                    aria-label={
+                      animPreviewExpanded ? 'Свернуть предпросмотр' : 'Развернуть предпросмотр'
+                    }
+                    className="lg:hidden w-[34px] h-[34px] rounded-lg bg-[var(--bg)] border border-[var(--divider)] inline-flex items-center justify-center shrink-0"
                   >
-                    <Share2 size={13} />
-                    Сохранить / Поделиться
+                    <ChevronsUpDown size={15} />
                   </button>
                 </div>
+              </div>
+            </div>
 
-                {lastAnimExport.kind === 'gif' &&
-                  lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES && (
-                    <div className="space-y-2 pt-1">
-                      <div className="flex items-start gap-1.5 text-[11px] text-[#7D5300] dark:text-[#F8D46E] leading-snug">
-                        <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                        <span>
-                          Для автоплея в VK и Telegram лучше ≤ 1.5–2 МБ. Сожмите сильнее или сохраните в MP4 (обычно в 5× легче).
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={exportProgress !== null}
-                          onClick={() => void handleExportGif('ultra')}
-                          className="min-h-[36px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold disabled:opacity-50"
-                        >
-                          Сжать сильнее (до 400px / 48 цветов)
-                        </button>
-                        <button
-                          type="button"
-                          disabled={exportProgress !== null}
-                          onClick={() => void handleExportMp4()}
-                          className="min-h-[36px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold disabled:opacity-50"
-                        >
-                          Сделать лёгкий MP4
-                        </button>
+            {/* 4 компактные вкладки: Кадры · Переход · Оформление · Экспорт */}
+            <div className="lg:col-span-6 space-y-4">
+              <div
+                className="flex sm:grid sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[var(--surface)]"
+                role="tablist"
+                aria-label="Настройки анимации"
+              >
+                {(
+                  [
+                    { id: 'frames', label: 'Кадры' },
+                    { id: 'transition', label: 'Переход' },
+                    { id: 'style', label: 'Оформление' },
+                    { id: 'export', label: 'Экспорт' },
+                  ] as const
+                ).map((tabItem) => (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={animTab === tabItem.id}
+                    onClick={() => setAnimTab(tabItem.id)}
+                    className={`${
+                      tabItem.id === 'style' ? 'flex-[1.38]' : 'flex-1'
+                    } sm:flex-initial min-h-[38px] px-1 sm:px-2 rounded-lg text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                      animTab === tabItem.id
+                        ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {tabItem.label}
+                  </button>
+                ))}
+              </div>
+
+              {animTab === 'frames' && renderFormatAndPicker()}
+
+              {animTab === 'transition' && (
+                <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-[var(--text-muted)]">
+                        Стиль перехода
+                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        {lastExportStyle && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(6);
+                              setFormat(lastExportStyle.format);
+                              setSpeedMs(lastExportStyle.speedMs);
+                              setTransitionStyle(lastExportStyle.transitionStyle);
+                              setLivingBreath(lastExportStyle.livingBreath);
+                              setTitleCard(lastExportStyle.titleCard);
+                              setGifQuality(lastExportStyle.gifQuality);
+                              setShowDates(lastExportStyle.showDates);
+                              setAnimShowLabel(lastExportStyle.animShowLabel);
+                              setShowSeal(lastExportStyle.showSeal);
+                              setAnimPlaying(true);
+                              setJumpToTransitionTick((t) => t + 1);
+                              setStatusMessage('Применён прошлый стиль экспорта.');
+                            }}
+                            className="min-h-[28px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <RotateCcw size={11} />
+                            Повторить прошлый
+                          </button>
+                        )}
                       </div>
                     </div>
-                  )}
-              </div>
-            )}
-          </div>
-
-          <div className="lg:col-span-6 space-y-5">
-            {renderFormatAndPicker()}
-
-            <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
-              {/* Карусель 7 стилей перехода */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-[var(--text-muted)]">
-                    Переход
-                  </span>
-                  <div className="flex items-center gap-2 min-w-0">
-                    {lastExportStyle && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic(6);
-                          setFormat(lastExportStyle.format);
-                          setSpeedMs(lastExportStyle.speedMs);
-                          setTransitionStyle(lastExportStyle.transitionStyle);
-                          setLivingBreath(lastExportStyle.livingBreath);
-                          setTitleCard(lastExportStyle.titleCard);
-                          setGifQuality(lastExportStyle.gifQuality);
-                          setShowDates(lastExportStyle.showDates);
-                          setAnimShowLabel(lastExportStyle.animShowLabel);
-                          setShowSeal(lastExportStyle.showSeal);
-                          setStatusMessage('Применён прошлый стиль экспорта.');
-                        }}
-                        className="min-h-[28px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <RotateCcw size={11} />
-                        Повторить прошлый стиль
-                      </button>
-                    )}
-                    <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
-                      {ANIMATION_TRANSITION_META.find((t) => t.id === transitionStyle)?.desc}
-                    </span>
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                      {ANIMATION_TRANSITION_META.map((tr) => {
+                        const active = transitionStyle === tr.id;
+                        return (
+                          <button
+                            key={tr.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              triggerHaptic(6);
+                              setTransitionStyle(tr.id);
+                              setAnimPlaying(true);
+                              setJumpToTransitionTick((t) => t + 1);
+                            }}
+                            className={`min-h-[60px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors overflow-hidden ${
+                              active
+                                ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white shadow-sm'
+                                : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
+                            }`}
+                          >
+                            <TransitionMiniIcon id={tr.id} active={active} />
+                            <span className="text-[10px] font-semibold leading-none whitespace-nowrap tracking-tight">
+                              {tr.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {currentTransitionMeta?.desc}
+                    </p>
                   </div>
-                </div>
-                <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1 sm:grid sm:grid-cols-4 xl:grid-cols-7 sm:gap-1.5 sm:overflow-visible sm:mx-0 sm:px-0">
-                  {ANIMATION_TRANSITION_META.map((tr) => {
-                    const active = transitionStyle === tr.id;
-                    return (
-                      <button
-                        key={tr.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setTransitionStyle(tr.id)}
-                        className={`shrink-0 min-w-[78px] sm:min-w-0 min-h-[62px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors overflow-hidden ${
-                          active
-                            ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white shadow-sm'
-                            : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
-                        }`}
-                      >
-                        <TransitionMiniIcon id={tr.id} active={active} />
-                        <span className="text-[10px] font-semibold leading-none whitespace-nowrap tracking-tight">
-                          {tr.shortLabel}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {transitionStyle !== 'cut' && (
-                  <p className="text-[11px] text-[#A66E00] dark:text-[#F8D46E] leading-relaxed">
-                    Для плавных 3D-переходов и лёгкого веса лучше экспортировать в MP4. В GIF используется 5 промежуточных кадров.
-                  </p>
-                )}
-              </div>
 
-              {/* Размер и вес GIF */}
-              <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[var(--text-muted)]">
-                  Размер и вес GIF
-                </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {GIF_SIZE_OPTIONS.map((opt) => {
-                    const active = gifQuality === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setGifQuality(opt.id)}
-                        className={`min-h-[52px] p-2 rounded-xl text-left border transition-colors ${
-                          active
-                            ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
-                            : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
-                        }`}
-                      >
-                        <div className="text-xs font-semibold leading-tight">{opt.title}</div>
-                        <div
-                          className={`text-[10px] tabular-nums mt-0.5 ${
-                            active ? 'text-white/90' : 'text-[var(--text-muted)]'
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-[var(--text-muted)]">
+                      Темп смены кадров
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {SPEEDS.map((sp) => (
+                        <button
+                          key={sp.ms}
+                          type="button"
+                          onClick={() => setSpeedMs(sp.ms)}
+                          className={`min-h-[40px] rounded-xl text-xs font-semibold tabular-nums ${
+                            speedMs === sp.ms
+                              ? 'bg-[var(--text)] text-[var(--bg)]'
+                              : 'bg-[var(--bg)] text-[var(--text-muted)]'
                           }`}
                         >
-                          {opt.subtitle}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                          {sp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[var(--text-muted)]">
-                  Темп смены кадров
-                </span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {SPEEDS.map((sp) => (
+                  <button
+                    type="button"
+                    aria-pressed={livingBreath}
+                    onClick={() => setLivingBreath((v) => !v)}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
+                      livingBreath
+                        ? 'bg-[var(--text)] text-[var(--bg)]'
+                        : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Живое дыхание (MP4)
+                  </button>
+                </div>
+              )}
+
+              {animTab === 'style' && (
+                <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-3">
+                  <div className="text-xs font-semibold text-[var(--text-muted)]">
+                    Элементы на кадре
+                  </div>
+                  <div className="flex flex-wrap gap-2">
                     <button
-                      key={sp.ms}
                       type="button"
-                      onClick={() => setSpeedMs(sp.ms)}
-                      className={`min-h-[40px] rounded-xl text-xs font-semibold tabular-nums ${
-                        speedMs === sp.ms
-                          ? 'bg-[var(--text)] text-[var(--bg)]'
-                          : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                      onClick={() => setShowDates((v) => !v)}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                        showDates ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
                       }`}
                     >
-                      {sp.label}
+                      {showDates && <Check size={14} />}
+                      Дата на кадре
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setAnimShowLabel((v) => !v)}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                        animShowLabel ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {animShowLabel && <Check size={14} />}
+                      Мастер / стиль
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSeal((v) => !v)}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                        showSeal ? 'bg-[#C92A2A] text-white' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {showSeal && <Check size={14} />}
+                      Печать
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={titleCard}
+                      onClick={() => setTitleCard((v) => !v)}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 ${
+                        titleCard ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {titleCard && <Check size={14} />}
+                      Финальный титульный кадр
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  aria-pressed={livingBreath}
-                  onClick={() => setLivingBreath((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    livingBreath ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  Живое дыхание (MP4)
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={titleCard}
-                  onClick={() => setTitleCard((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    titleCard ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  Финальный титульный кадр
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowDates((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    showDates ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  Дата на кадре
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAnimShowLabel((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    animShowLabel ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  Мастер / стиль
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSeal((v) => !v)}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    showSeal ? 'bg-[#C92A2A] text-white' : 'bg-[var(--bg)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  Печать
-                </button>
-              </div>
+              {animTab === 'export' && (
+                <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-[var(--text-muted)]">
+                      Размер и вес GIF
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {GIF_SIZE_OPTIONS.map((opt) => {
+                        const active = gifQuality === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setGifQuality(opt.id)}
+                            className={`min-h-[52px] p-2 rounded-xl text-left border transition-colors ${
+                              active
+                                ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                                : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
+                            }`}
+                          >
+                            <div className="text-xs font-semibold leading-tight">{opt.title}</div>
+                            <div
+                              className={`text-[10px] tabular-nums mt-0.5 ${
+                                active ? 'text-white/90' : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {opt.subtitle}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                <strong>MP4 · Рекомендуем для VK, TG и сторис (обычно в 5× легче GIF)</strong>. GIF в режиме «Лёгкий» оптимизирован до 480px и 64 цветов для плавного автоплея.
-              </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={exportProgress !== null || selectedCandidates.length === 0}
+                      onClick={() => void handleExportGif()}
+                      className="min-h-[50px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                    >
+                      <Download size={17} />
+                      Экспорт GIF
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportProgress !== null || selectedCandidates.length === 0}
+                      onClick={() => void handleExportMp4()}
+                      className="min-h-[50px] px-4 py-1.5 rounded-xl bg-[var(--text)] disabled:opacity-50 text-[var(--bg)] text-left inline-flex items-center justify-center gap-2"
+                    >
+                      <Film size={17} className="shrink-0" />
+                      <div className="leading-tight">
+                        <div className="text-sm font-semibold">Экспорт MP4</div>
+                        <div className="text-[10px] opacity-80">Рекомендуем для VK, TG и сторис</div>
+                      </div>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Для автоплея в VK: нажмите «Сохранить изображение / видео» в Фото и прикрепите из галереи — прямая отправка GIF в VK прикрепляет его как документ.
+                  </p>
+
+                  {transitionStyle !== 'cut' && (
+                    <p className="text-[11px] text-[#A66E00] dark:text-[#F8D46E] leading-relaxed">
+                      Для плавных 3D-переходов и лёгкого веса лучше экспортировать в MP4. В GIF используется 5 промежуточных кадров.
+                    </p>
+                  )}
+
+                  {lastAnimExport && (
+                    <div
+                      className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
+                        lastAnimExport.kind === 'gif' &&
+                        lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
+                          ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/60'
+                          : 'bg-[var(--bg)] border-[var(--divider)]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-semibold tabular-nums">
+                          Готово: {lastAnimExport.filename} ·{' '}
+                          <span
+                            className={
+                              lastAnimExport.kind === 'gif' &&
+                              lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
+                                ? 'text-[#A66E00] dark:text-[#F8D46E]'
+                                : 'text-[var(--text)]'
+                            }
+                          >
+                            {formatBytes(lastAnimExport.sizeBytes)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void shareOrDownloadBlob(lastAnimExport.blob, lastAnimExport.filename)
+                          }
+                          className="min-h-[34px] px-3 rounded-xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <Share2 size={13} />
+                          Сохранить / Поделиться
+                        </button>
+                      </div>
+
+                      {lastAnimExport.kind === 'gif' &&
+                        lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex items-start gap-1.5 text-[11px] text-[#7D5300] dark:text-[#F8D46E] leading-snug">
+                              <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                              <span>
+                                Для автоплея в VK и Telegram лучше ≤ 1.5–2 МБ. Сожмите сильнее или сохраните в MP4 (обычно в 5× легче).
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={exportProgress !== null}
+                                onClick={() => void handleExportGif('ultra')}
+                                className="min-h-[36px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold disabled:opacity-50"
+                              >
+                                Сжать сильнее (до 400px / 48 цветов)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={exportProgress !== null}
+                                onClick={() => void handleExportMp4()}
+                                className="min-h-[36px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold disabled:opacity-50"
+                              >
+                                Сделать лёгкий MP4
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* COMPARE TAB */}
       {subTab === 'compare' && (

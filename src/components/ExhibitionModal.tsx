@@ -88,9 +88,9 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
         className="fixed inset-0 z-[75] bg-[#120F0E] text-[#F5EFE8] flex flex-col items-center justify-center p-6 text-center gap-4"
         role="dialog"
         aria-modal="true"
-        aria-label="Режим тихой выставки"
+        aria-label="Режим слайдшоу работ"
       >
-        <p className="text-sm text-white/75">Пока нет листов для выставки.</p>
+        <p className="text-sm text-white/75">Пока нет листов для слайдшоу.</p>
         <button
           type="button"
           onClick={onClose}
@@ -115,7 +115,7 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
       className="fixed inset-0 z-[75] bg-[#120F0E] text-[#F5EFE8] flex flex-col select-none overflow-hidden"
       role="dialog"
       aria-modal="true"
-      aria-label="Режим тихой выставки"
+      aria-label="Режим слайдшоу работ"
       onClick={() => setControlsVisible((v) => !v)}
       onTouchStart={(e) => {
         if (e.touches.length !== 1) return;
@@ -145,7 +145,7 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
       >
         <div className="min-w-0">
           <div className="text-xs font-semibold tracking-wider uppercase text-white/60">
-            Тихая выставка
+            Слайдшоу работ
           </div>
           <div className="text-xs text-white/75 tabular-nums">
             {safeIndex + 1} из {slides.length}
@@ -154,7 +154,7 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
         <button
           type="button"
           onClick={onClose}
-          aria-label="Закрыть выставку"
+          aria-label="Закрыть слайдшоу"
           className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
         >
           <X size={20} />
