@@ -600,8 +600,7 @@ export const REFERENCE_SOURCES = [
   },
 ];
 
-export const APP_VERSION = '1.2.0';
-export const GITHUB_REPO_URL = 'https://github.com/example/yume-calligraphy-diary';
+export { APP_VERSION, GITHUB_REPO, GITHUB_REPO_URL } from '../config/appMeta';
 export const DEFAULT_MATERIALS_OPTIONS = {
   paper: ['Шэн', 'Шу', 'Баньшэн', 'Васи', 'Ханчжи'],
   brush: ['Коза', 'Волк', 'Смешанная'],

@@ -1,8 +1,27 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import QRCode from 'qrcode';
-import { Check, Copy, Globe, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
-import { APP_VERSION, GITHUB_REPO_URL } from '../../data/catalog';
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  RefreshCw,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
+import {
+  APP_VERSION,
+  GITHUB_RELEASES_URL,
+  GITHUB_REPO,
+  GITHUB_REPO_URL,
+} from '../../config/appMeta';
+import {
+  fetchLatestApkRelease,
+  isAndroidBrowser,
+  type ApkReleaseLookupResult,
+} from '../../utils/apkRelease';
 import { formatBytes } from '../../utils/analytics';
 import { performSelectiveStorageCleanup } from '../../utils/db';
 import { triggerHaptic } from '../../utils/haptics';
@@ -19,8 +38,17 @@ export function UpdatesSettingsPage({
   onRefreshDiagnostics,
 }: UpdatesSettingsPageProps) {
   const isNative = Capacitor.isNativePlatform();
+  const isAndroidWeb = isAndroidBrowser(
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    isNative
+  );
+
   const [webStatus, setWebStatus] = useState<string | null>(null);
-  const [apkStatus, setApkStatus] = useState<string | null>(null);
+  const [nativeApkStatus, setNativeApkStatus] = useState<string | null>(null);
+  const [apkChecking, setApkChecking] = useState(false);
+  const [apkLookup, setApkLookup] = useState<ApkReleaseLookupResult | null>(null);
+  const [copiedApkLink, setCopiedApkLink] = useState(false);
+
   const [clearingCache, setClearingCache] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -51,6 +79,35 @@ export function UpdatesSettingsPage({
     };
   }, [shareUrl]);
 
+  const loadLatestApk = useCallback(async () => {
+    setApkChecking(true);
+    const result = await fetchLatestApkRelease({ repo: GITHUB_REPO, timeoutMs: 6000 });
+    setApkLookup(result);
+    setApkChecking(false);
+  }, []);
+
+  useEffect(() => {
+    if (isNative) return;
+    let active = true;
+    setApkChecking(true);
+    fetchLatestApkRelease({ repo: GITHUB_REPO, timeoutMs: 6000 })
+      .then((result) => {
+        if (active) {
+          setApkLookup(result);
+          setApkChecking(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setApkLookup({ status: 'offline' });
+          setApkChecking(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isNative]);
+
   const handleCopyShareLink = async () => {
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -62,13 +119,26 @@ export function UpdatesSettingsPage({
     }
   };
 
+  const handleCopyApkLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      triggerHaptic(8);
+      setCopiedApkLink(true);
+      window.setTimeout(() => setCopiedApkLink(false), 2200);
+    } catch {
+      setCopiedApkLink(false);
+    }
+  };
+
   const handleCheckWebUpdate = async () => {
-    setWebStatus('Проверяю обновление Web SW...');
+    setWebStatus('Проверяю обновление PWA...');
     try {
       if ('serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration();
         if (!reg) {
-          setWebStatus(`Текущая веб-версия ${APP_VERSION} (офлайн-воркер активируется в продакшен-сборке).`);
+          setWebStatus(
+            `Текущая веб-версия ${APP_VERSION} (офлайн-воркер активируется в продакшен-сборке).`
+          );
           return;
         }
         await reg.update();
@@ -82,26 +152,28 @@ export function UpdatesSettingsPage({
         setWebStatus(`Текущая версия ${APP_VERSION}.`);
       }
     } catch {
-      setWebStatus('Проверка обновлений Web SW доступна при наличии интернета.');
+      setWebStatus('Проверка обновлений PWA доступна при наличии интернета.');
     }
   };
 
-  const handleCheckApkUpdate = async () => {
-    setApkStatus('Проверяю релизы Android APK...');
-    try {
-      const api =
-        GITHUB_REPO_URL.replace('https://github.com/', 'https://api.github.com/repos/') +
-        '/releases/latest';
-      const res = await fetch(api);
-      if (!res.ok) throw new Error('Release API unavailable');
-      const data = (await res.json()) as { tag_name?: string };
-      setApkStatus(
-        data.tag_name && data.tag_name !== `v${APP_VERSION}`
-          ? `Доступна новая версия APK (${data.tag_name}). Откройте релизы GitHub для загрузки.`
-          : `Установлена актуальная версия APK (${APP_VERSION}).`
+  const handleCheckNativeApkUpdate = async () => {
+    setNativeApkStatus('Проверяю релизы Android APK...');
+    const res = await fetchLatestApkRelease({ repo: GITHUB_REPO, timeoutMs: 6000 });
+    if (res.status === 'offline') {
+      setNativeApkStatus('Недоступно офлайн.');
+      return;
+    }
+    if (res.status === 'not_published') {
+      setNativeApkStatus('Релиз Android APK ещё не опубликован на GitHub.');
+      return;
+    }
+    const { tagName, sizeLabel } = res.release;
+    if (tagName !== `v${APP_VERSION}` && tagName !== APP_VERSION) {
+      setNativeApkStatus(
+        `Доступна новая версия APK: ${tagName}${sizeLabel ? ` (${sizeLabel})` : ''}. Откройте релизы GitHub для обновления.`
       );
-    } catch {
-      setApkStatus('Не удалось проверить релиз Android APK. Проверьте интернет или репозиторий GitHub.');
+    } else {
+      setNativeApkStatus(`Установлена актуальная версия APK (${APP_VERSION}).`);
     }
   };
 
@@ -119,6 +191,98 @@ export function UpdatesSettingsPage({
     }
   };
 
+  const renderAndroidApkCard = (prominent: boolean) => (
+    <section
+      data-testid="android-apk-download-card"
+      data-prominent={prominent ? 'true' : 'false'}
+      className={
+        prominent
+          ? 'p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[#FF4D4D]/35 space-y-3'
+          : 'p-4 rounded-3xl bg-[var(--surface)]/75 border border-[var(--divider)] space-y-2.5'
+      }
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className={prominent ? 'text-base sm:text-lg font-semibold' : 'text-sm font-semibold'}>
+            Приложение для Android (APK)
+          </h2>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
+            {prominent
+              ? 'Отдельный установочный файл Android из официального релиза GitHub'
+              : 'Если хотите поделиться файлом установки с другом на Android'}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={apkChecking}
+          onClick={() => void loadLatestApk()}
+          className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+        >
+          <RefreshCw size={12} className={apkChecking ? 'animate-spin' : ''} />
+          <span>Проверить APK</span>
+        </button>
+      </div>
+
+      {apkChecking && !apkLookup && (
+        <p className="text-xs text-[var(--text-muted)]">Проверяю доступность APK…</p>
+      )}
+
+      {apkLookup?.status === 'available' && (
+        <div className="space-y-2.5 pt-0.5">
+          <div className="text-xs text-[var(--text-muted)] tabular-nums">
+            Версия <span className="font-semibold text-[var(--text)]">{apkLookup.release.tagName}</span>
+            {apkLookup.release.sizeLabel ? ` · ${apkLookup.release.sizeLabel}` : ''}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={apkLookup.release.downloadUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={apkLookup.release.assetName}
+              className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+                prominent
+                  ? 'bg-[#FF4D4D] text-white'
+                  : 'bg-[var(--text)] text-[var(--bg)]'
+              }`}
+            >
+              <Download size={15} />
+              <span>Скачать Android APK</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => void handleCopyApkLink(apkLookup.release.downloadUrl)}
+              className="min-h-[44px] px-3.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            >
+              {copiedApkLink ? <Check size={14} /> : <Copy size={14} />}
+              <span>{copiedApkLink ? 'Ссылка скопирована' : 'Скопировать ссылку'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {apkLookup?.status === 'not_published' && (
+        <div className="space-y-2">
+          <p className="text-xs text-[var(--text-muted)] leading-snug">
+            APK ещё не опубликован — пока на Android можно установить PWA прямо из браузера
+          </p>
+          <a
+            href={apkLookup.releasesUrl || GITHUB_RELEASES_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <ExternalLink size={13} />
+            <span>Открыть страницу релизов</span>
+          </a>
+        </div>
+      )}
+
+      {apkLookup?.status === 'offline' && (
+        <p className="text-xs text-[var(--text-muted)]">Недоступно офлайн</p>
+      )}
+    </section>
+  );
+
   return (
     <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
       {!isNative && (
@@ -126,7 +290,7 @@ export function UpdatesSettingsPage({
           <div>
             <h2 className="text-base sm:text-lg font-semibold">Установка на устройство</h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
-              Откройте пошаговую инструкцию, чтобы закрепить «Мечту и тушь» на экране «Домой» iPhone как офлайн-приложение
+              Откройте пошаговую инструкцию, чтобы закрепить «Мечту и тушь» на экране «Домой» как офлайн-приложение
             </p>
           </div>
           <button
@@ -139,6 +303,9 @@ export function UpdatesSettingsPage({
           </button>
         </section>
       )}
+
+      {/* На Android в браузере карточка APK заметна сразу под установкой PWA */}
+      {!isNative && isAndroidWeb && renderAndroidApkCard(true)}
 
       {/* Offline QR code: Поделиться приложением */}
       <section
@@ -190,29 +357,35 @@ export function UpdatesSettingsPage({
         </div>
 
         <div className="space-y-2.5">
-          <div className="p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] space-y-2">
-            <button
-              type="button"
-              onClick={() => void handleCheckWebUpdate()}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm font-medium inline-flex items-center justify-center gap-2"
-            >
-              <Globe size={16} className="shrink-0" />
-              <span>Проверить обновление Web SW</span>
-            </button>
-            {webStatus && <p className="text-xs text-[var(--text-muted)] leading-snug">{webStatus}</p>}
-          </div>
+          {!isNative && (
+            <div className="p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleCheckWebUpdate()}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm font-medium inline-flex items-center justify-center gap-2"
+              >
+                <Globe size={16} className="shrink-0" />
+                <span>Проверить обновление PWA</span>
+              </button>
+              {webStatus && <p className="text-xs text-[var(--text-muted)] leading-snug">{webStatus}</p>}
+            </div>
+          )}
 
-          <div className="p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] space-y-2">
-            <button
-              type="button"
-              onClick={() => void handleCheckApkUpdate()}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm font-medium inline-flex items-center justify-center gap-2"
-            >
-              <RefreshCw size={16} className="shrink-0" />
-              <span>Проверить обновление Android APK</span>
-            </button>
-            {apkStatus && <p className="text-xs text-[var(--text-muted)] leading-snug">{apkStatus}</p>}
-          </div>
+          {isNative && (
+            <div className="p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleCheckNativeApkUpdate()}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm font-medium inline-flex items-center justify-center gap-2"
+              >
+                <RefreshCw size={16} className="shrink-0" />
+                <span>Проверить обновление Android APK</span>
+              </button>
+              {nativeApkStatus && (
+                <p className="text-xs text-[var(--text-muted)] leading-snug">{nativeApkStatus}</p>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -233,6 +406,9 @@ export function UpdatesSettingsPage({
           {clearingCache ? 'Сбрасываю кэш...' : 'Сбросить кэш приложения (SW)'}
         </button>
       </section>
+
+      {/* На iPhone и десктопе карточка APK сдержанно располагается внизу */}
+      {!isNative && !isAndroidWeb && renderAndroidApkCard(false)}
     </div>
   );
 }

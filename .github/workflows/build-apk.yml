@@ -39,10 +39,10 @@ jobs:
             ~/.npm
             ~/.gradle/caches
             ~/.gradle/wrapper
-            .release-keystore
-          key: gradle-ks-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+            .release-keystore.jks
+          key: gradle-ks-v2-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
           restore-keys: |
-            gradle-ks-${{ runner.os }}-
+            gradle-ks-v2-${{ runner.os }}-
 
       - name: Install web dependencies
         run: |
@@ -80,26 +80,32 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          KS_PATH="${{ github.workspace }}/.release-keystore.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > .release-keystore
-            echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD secret is required when ANDROID_KEYSTORE_BASE64 is set}"
+            KS_ALIAS="${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is required when ANDROID_KEYSTORE_BASE64 is set}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
           else
-            if [ ! -f .release-keystore ]; then
+            KS_PASS="yume-local-pass"
+            KS_ALIAS="yume-key"
+            KEY_PASS="yume-local-pass"
+            if [ ! -f "$KS_PATH" ]; then
               keytool -genkeypair -v \
-                -keystore .release-keystore \
-                -alias yume-key \
+                -keystore "$KS_PATH" \
+                -storetype PKCS12 \
+                -alias "$KS_ALIAS" \
                 -keyalg RSA -keysize 2048 -validity 10000 \
-                -storepass yume-local-pass \
-                -keypass yume-local-pass \
+                -storepass "$KS_PASS" \
+                -keypass "$KEY_PASS" \
                 -dname "CN=Yume Calligraphy, O=Yume, C=RU"
             fi
-            echo "KEYSTORE_PASSWORD=yume-local-pass" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=yume-key" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=yume-local-pass" >> "$GITHUB_ENV"
           fi
-          echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/.release-keystore" >> "$GITHUB_ENV"
+          test -s "$KS_PATH"
+          echo "KEYSTORE_FILE=$KS_PATH" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Add, patch and sync Android project
         env:
@@ -107,11 +113,17 @@ jobs:
           ANDROID_VERSION_NAME: ${{ inputs.version_name || github.ref_name || '1.0.0' }}
         run: |
           npx cap add android
+          node scripts/patch-android-config.mjs --self-test
           node scripts/patch-android-config.mjs
           npx cap sync android
 
       - name: Assemble Release APK
         working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ env.KEYSTORE_FILE }}
+          KEYSTORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ env.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ env.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease
