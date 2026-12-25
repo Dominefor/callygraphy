@@ -7,7 +7,7 @@ import {
   patchBuildGradle,
   validatePatchedGradle,
 } from '../scripts/patch-android-config.mjs';
-import { GITHUB_REPO, GITHUB_RELEASES_URL } from '../src/config/appMeta';
+import { GITHUB_REPO, GITHUB_RELEASES_URL, normalizeAppVersion } from '../src/config/appMeta';
 import {
   fetchLatestApkRelease,
   formatApkSizeMb,
@@ -102,6 +102,9 @@ android {
 test('GITHUB_REPO and Android browser detection distinguish Android web, native APK, and iOS/desktop', () => {
   assert.equal(GITHUB_REPO, 'Dominefor/callygraphy');
   assert.equal(GITHUB_RELEASES_URL, 'https://github.com/Dominefor/callygraphy/releases');
+  assert.equal(normalizeAppVersion('v1.2.15'), '1.2.15');
+  assert.equal(normalizeAppVersion('V1.0.3'), '1.0.3');
+  assert.equal(normalizeAppVersion('  ', '1.2.0'), '1.2.0');
 
   const androidUA =
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';

@@ -16,6 +16,7 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO,
   GITHUB_REPO_URL,
+  normalizeAppVersion,
 } from '../../config/appMeta';
 import {
   fetchLatestApkRelease,
@@ -168,7 +169,7 @@ export function UpdatesSettingsPage({
       return;
     }
     const { tagName, sizeLabel } = res.release;
-    if (tagName !== `v${APP_VERSION}` && tagName !== APP_VERSION) {
+    if (normalizeAppVersion(tagName) !== APP_VERSION) {
       setNativeApkStatus(
         `Доступна новая версия APK: ${tagName}${sizeLabel ? ` (${sizeLabel})` : ''}. Откройте релизы GitHub для обновления.`
       );

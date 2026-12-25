@@ -70,10 +70,21 @@ jobs:
             node scripts/build-stroke-packs.mjs
           fi
 
+      - name: Resolve web app version
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          IFS='.' read -r MAJOR MINOR _ <<< "${PKG_VER#v}"
+          VERSION_NAME="${MAJOR:-1}.${MINOR:-0}.${{ github.run_number }}"
+          TAG="v${VERSION_NAME}"
+          echo "VITE_APP_VERSION=${TAG}" >> "$GITHUB_ENV"
+          echo "Resolved Pages version: VITE_APP_VERSION=${TAG}"
+
       - name: Type check
         run: npx tsc --noEmit
 
       - name: Build web bundle
+        env:
+          VITE_APP_VERSION: ${{ env.VITE_APP_VERSION }}
         run: npm run build
 
       - name: Configure Pages

@@ -2,17 +2,24 @@ name: Build Android Release APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Версия релиза (напр. 1.2.0 или v1.2.0; пусто — из package.json)'
+        description: 'Версия вручную (напр. 1.2.0 или v1.2.0; пусто — авто из package.json + run_number)'
         required: false
         default: ''
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-apk:
@@ -20,11 +27,43 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
         with:
           node-version: '24'
+
+      - name: Resolve release version and tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          IFS='.' read -r PKG_MAJOR PKG_MINOR _ <<< "${PKG_VER#v}"
+          PKG_MAJOR="${PKG_MAJOR:-1}"
+          PKG_MINOR="${PKG_MINOR:-0}"
+
+          RAW="${INPUT_VERSION}"
+          if [ -n "$RAW" ]; then
+            CLEAN="${RAW#v}"
+            DOT_COUNT="${CLEAN//[^.]}"
+            if [ "${#DOT_COUNT}" -eq 1 ]; then
+              VERSION_NAME="${CLEAN}.${VERSION_CODE}"
+            else
+              VERSION_NAME="${CLEAN}"
+            fi
+          else
+            VERSION_NAME="${PKG_MAJOR}.${PKG_MINOR}.${VERSION_CODE}"
+          fi
+
+          TAG="v${VERSION_NAME}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "VITE_APP_VERSION=${TAG}" >> "$GITHUB_ENV"
+          echo "Resolved release version: TAG=${TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
       - name: Setup Java 21
         uses: actions/setup-java@v6
@@ -65,6 +104,8 @@ jobs:
         run: node scripts/fetch-reference-images.mjs
 
       - name: Type check & build web assets (APK stays lightweight without stroke packs)
+        env:
+          VITE_APP_VERSION: ${{ env.VITE_APP_VERSION }}
         run: |
           rm -rf public/stroke-packs
           npx tsc --noEmit
@@ -82,10 +123,19 @@ jobs:
         run: |
           KS_PATH="${{ github.workspace }}/.release-keystore.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
-            KS_PASS="${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD secret is required when ANDROID_KEYSTORE_BASE64 is set}"
-            KS_ALIAS="${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS secret is required when ANDROID_KEYSTORE_BASE64 is set}"
-            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is configured, so ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD must all be non-empty."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            if ! keytool -list -keystore "$KS_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null; then
+              echo "::error::Keystore validation failed. Verify ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
+              exit 1
+            fi
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KS_ALIAS="$ANDROID_KEY_ALIAS"
+            KEY_PASS="$ANDROID_KEY_PASSWORD"
+            echo "Signing mode: permanent repository secret keystore"
           else
             KS_PASS="yume-local-pass"
             KS_ALIAS="yume-key"
@@ -100,6 +150,7 @@ jobs:
                 -keypass "$KEY_PASS" \
                 -dname "CN=Yume Calligraphy, O=Yume, C=RU"
             fi
+            echo "::warning::Signing mode: temporary cached keystore"
           fi
           test -s "$KS_PATH"
           echo "KEYSTORE_FILE=$KS_PATH" >> "$GITHUB_ENV"
@@ -107,28 +158,9 @@ jobs:
           echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
-      - name: Resolve release version and tag
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            VER="${TAG#v}"
-          else
-            RAW="${INPUT_VERSION}"
-            if [ -z "$RAW" ]; then
-              RAW="$(node -p "require('./package.json').version")"
-            fi
-            VER="${RAW#v}"
-            TAG="v${VER}"
-          fi
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "ANDROID_VERSION_NAME=${VER}" >> "$GITHUB_ENV"
-          echo "Resolved release tag: ${TAG} (versionName=${VER})"
-
       - name: Add, patch and sync Android project
         env:
-          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_CODE: ${{ env.ANDROID_VERSION_CODE }}
           ANDROID_VERSION_NAME: ${{ env.ANDROID_VERSION_NAME }}
         run: |
           npx cap add android
@@ -159,19 +191,50 @@ jobs:
           path: yume-calligraphy-${{ env.RELEASE_TAG }}.apk
 
       - name: Publish to GitHub Release
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${RELEASE_TAG}"
           APK_FILE="yume-calligraphy-${TAG}.apk"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          NOTES="$(printf 'Офлайн Android-версия приложения (APK)\nСборка: %s · %s\nИзменение: %s' "$BUILD_DATE" "$SHORT_SHA" "$COMMIT_MSG")"
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_FILE}" --clobber
-            gh release edit "${TAG}" --draft=false --prerelease=false --latest
+            gh release edit "${TAG}" \
+              --title "Мечта и тушь ${TAG}" \
+              --notes "${NOTES}" \
+              --draft=false \
+              --prerelease=false \
+              --latest
           else
             gh release create "${TAG}" "${APK_FILE}" \
               --target "${GITHUB_SHA}" \
               --title "Мечта и тушь ${TAG}" \
-              --notes "Офлайн Android-версия приложения (APK)" \
+              --notes "${NOTES}" \
               --latest
           fi
+
+      - name: Prune old auto-releases (keep latest 5)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | node -e '
+            const fs = require("fs");
+            const releases = JSON.parse(fs.readFileSync(0, "utf8"));
+            const currentTag = process.env.RELEASE_TAG;
+            const autoReleases = releases
+              .filter((r) => !r.draft && typeof r.tag_name === "string" && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+            for (const old of autoReleases.slice(5)) {
+              if (old.tag_name !== currentTag) {
+                console.log(old.tag_name);
+              }
+            }
+          ' | while IFS= read -r old_tag; do
+            [ -z "$old_tag" ] && continue
+            echo "Deleting old release: ${old_tag}"
+            gh release delete "$old_tag" --yes --cleanup-tag || gh release delete "$old_tag" --yes || true
+          done

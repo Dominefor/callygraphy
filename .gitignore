@@ -7,4 +7,6 @@ coverage/
 .env*
 !.env.example
 public/stroke-packs/
-
+*.jks
+*.keystore
+.release-keystore*
