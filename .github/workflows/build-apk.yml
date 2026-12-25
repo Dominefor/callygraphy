@@ -6,10 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      version_name:
-        description: 'Version name (e.g. 1.0.0)'
+      version:
+        description: 'Версия релиза (напр. 1.2.0 или v1.2.0; пусто — из package.json)'
         required: false
-        default: '1.0.0'
+        default: ''
 
 permissions:
   contents: write
@@ -107,10 +107,29 @@ jobs:
           echo "KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
+      - name: Resolve release version and tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            RAW="${INPUT_VERSION}"
+            if [ -z "$RAW" ]; then
+              RAW="$(node -p "require('./package.json').version")"
+            fi
+            VER="${RAW#v}"
+            TAG="v${VER}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=${VER}" >> "$GITHUB_ENV"
+          echo "Resolved release tag: ${TAG} (versionName=${VER})"
+
       - name: Add, patch and sync Android project
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
-          ANDROID_VERSION_NAME: ${{ inputs.version_name || github.ref_name || '1.0.0' }}
+          ANDROID_VERSION_NAME: ${{ env.ANDROID_VERSION_NAME }}
         run: |
           npx cap add android
           node scripts/patch-android-config.mjs --self-test
@@ -130,25 +149,29 @@ jobs:
 
       - name: Stage APK artifact
         run: |
-          mkdir -p release-out
-          cp android/app/build/outputs/apk/release/app-release.apk release-out/yume-calligraphy.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "yume-calligraphy-${RELEASE_TAG}.apk"
+          ls -lh "yume-calligraphy-${RELEASE_TAG}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: yume-calligraphy-apk
-          path: release-out/yume-calligraphy.apk
+          path: yume-calligraphy-${{ env.RELEASE_TAG }}.apk
 
       - name: Publish to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-out/yume-calligraphy.apk --clobber
+          TAG="${RELEASE_TAG}"
+          APK_FILE="yume-calligraphy-${TAG}.apk"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_FILE}" --clobber
+            gh release edit "${TAG}" --draft=false --prerelease=false --latest
           else
-            gh release create "$TAG" release-out/yume-calligraphy.apk \
-              --title "Мечта и тушь $TAG" \
-              --notes "Release APK для Android (офлайн-дневник по восточной каллиграфии)."
+            gh release create "${TAG}" "${APK_FILE}" \
+              --target "${GITHUB_SHA}" \
+              --title "Мечта и тушь ${TAG}" \
+              --notes "Офлайн Android-версия приложения (APK)" \
+              --latest
           fi
