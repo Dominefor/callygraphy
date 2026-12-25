@@ -101,7 +101,7 @@ export function KindNotesSettingsPage({
             onClick={() => setSection('favorites')}
             className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
               section === 'favorites'
-                ? 'bg-[#FF4D4D] text-white'
+                ? 'bg-[#D93232] text-white'
                 : 'bg-[var(--bg)] text-[var(--text)] border border-[var(--divider)]'
             }`}
           >
@@ -161,7 +161,7 @@ export function KindNotesSettingsPage({
                       aria-pressed={fav}
                       className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors ${
                         fav
-                          ? 'bg-[#FF4D4D] text-white'
+                          ? 'bg-[#D93232] text-white'
                           : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)]'
                       }`}
                     >

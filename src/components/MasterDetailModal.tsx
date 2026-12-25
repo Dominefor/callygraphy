@@ -245,7 +245,7 @@ export function MasterDetailModal({
                   aria-label={isMasterBookmarked ? 'Убрать из закладок' : 'Добавить в закладки'}
                   className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition-colors ${
                     isMasterBookmarked
-                      ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                      ? 'bg-[#D93232] border-[#FF4D4D] text-white'
                       : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
                   }`}
                 >
@@ -503,7 +503,7 @@ export function MasterDetailModal({
                     onClose();
                     onViewMasterProgress(master.id);
                   }}
-                  className="min-h-[46px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  className="min-h-[46px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
                 >
                   Смотреть мой прогресс
                   <ArrowRight size={16} />
@@ -807,7 +807,7 @@ export function MasterDetailModal({
                               }
                               className={`min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
                                 bookmarkedWorkIds.includes(work.id)
-                                  ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                                  ? 'bg-[#D93232] border-[#FF4D4D] text-white'
                                   : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text-muted)]'
                               }`}
                             >
@@ -895,7 +895,7 @@ export function MasterDetailModal({
                                     }
                                     className={`min-w-[40px] min-h-[40px] px-2 rounded-xl text-lg font-medium border transition-colors ${
                                       isSelected
-                                        ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                                        ? 'bg-[#D93232] text-white border-[#FF4D4D]'
                                         : 'bg-[var(--surface)] text-[var(--text)] border-[var(--divider)] hover:border-[var(--divider-strong)]'
                                     }`}
                                     lang="zh-Hant"
@@ -936,7 +936,7 @@ export function MasterDetailModal({
                           <button
                             type="button"
                             onClick={() => handleCopyWork(work.title, work.styleId, asset)}
-                            className="w-full min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                            className="w-full min-h-[44px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
                           >
                             <Brush size={16} />
                             Копировать этот памятник

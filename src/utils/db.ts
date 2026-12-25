@@ -10,13 +10,19 @@ import type {
   MasterProfile,
   MediaRecord,
   PhotoEditState,
+  PhotoItem,
+  TempFrameRecord,
+  Tradition,
 } from '../types/models';
 import { formatBytes } from './analytics';
+import { getRealEntriesCount } from './backupReminder';
+import { createId, DEFAULT_EDIT_STATE } from './image';
 import {
   getMediaByteSize,
   isLegacyBlobRecord,
   type LegacyAwareMediaRecord,
   mediaFieldToBlob,
+  mediaFieldToBuffer,
   normalizeMediaRecordForWrite,
 } from './mediaStorage';
 import {
@@ -30,9 +36,10 @@ import {
   saveStudioDrafts,
   type StudioDrafts,
 } from './studioDrafts';
+import { isTempFrameExpired } from './tempFrames';
 
 const DB_NAME = 'yume-calligraphy-db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const MAX_IMPORT_LOGS = 20;
 
 export interface StrokeCacheRow {
@@ -86,6 +93,11 @@ interface YumeDB extends DBSchema {
     key: string;
     value: ImportLogEntry;
     indexes: { 'by-createdAt': number };
+  };
+  tempFrames: {
+    key: string;
+    value: TempFrameRecord;
+    indexes: { 'by-order': number; 'by-createdAt': number };
   };
 }
 
@@ -149,6 +161,11 @@ export function getDB(): Promise<IDBPDatabase<YumeDB>> {
         if (!db.objectStoreNames.contains('importLogs')) {
           const logStore = db.createObjectStore('importLogs', { keyPath: 'id' });
           logStore.createIndex('by-createdAt', 'createdAt');
+        }
+        if (!db.objectStoreNames.contains('tempFrames')) {
+          const tempStore = db.createObjectStore('tempFrames', { keyPath: 'id' });
+          tempStore.createIndex('by-order', 'order');
+          tempStore.createIndex('by-createdAt', 'createdAt');
         }
       },
     });
@@ -1227,7 +1244,11 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
     compressionOptions: { level: 6 },
   });
   const dateStr = new Date().toISOString().slice(0, 10);
-  const nextSettings: AppSettings = { ...settings, lastBackupAt: Date.now() };
+  const nextSettings: AppSettings = {
+    ...settings,
+    lastBackupAt: Date.now(),
+    entriesCountAtLastBackup: getRealEntriesCount(entries),
+  };
   await saveSettings(nextSettings);
 
   return {
@@ -1316,4 +1337,201 @@ export async function importBackupZip(
     mediaImported,
     mastersImported,
   };
+}
+
+// ---------- Временное хранилище кадров для Экспресс-коллажа / Анимации (ArrayBuffer only) ----------
+
+async function prepareTempFrameForIdb(frame: TempFrameRecord): Promise<TempFrameRecord> {
+  const fullBuffer = await mediaFieldToBuffer(frame.fullBuffer);
+  const thumbBuffer = await mediaFieldToBuffer(frame.thumbBuffer);
+  if (!fullBuffer || !thumbBuffer || fullBuffer.byteLength <= 0 || thumbBuffer.byteLength <= 0) {
+    throw new Error('Временный кадр содержит пустой ArrayBuffer');
+  }
+  return {
+    id: frame.id,
+    order: frame.order,
+    createdAt: frame.createdAt,
+    fullBuffer,
+    thumbBuffer,
+    mimeType: frame.mimeType || 'image/jpeg',
+    width: frame.width,
+    height: frame.height,
+    rotate: frame.rotate,
+    toneMode: frame.toneMode,
+  };
+}
+
+export async function getAllTempFrames(): Promise<TempFrameRecord[]> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('tempFrames');
+    return all.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function putTempFrame(frame: TempFrameRecord): Promise<void> {
+  const prepared = await prepareTempFrameForIdb(frame);
+  const db = await getDB();
+  await db.put('tempFrames', prepared);
+}
+
+export async function putTempFramesBatch(frames: TempFrameRecord[]): Promise<void> {
+  if (frames.length === 0) return;
+  const prepared: TempFrameRecord[] = [];
+  for (const frame of frames) {
+    prepared.push(await prepareTempFrameForIdb(frame));
+  }
+  const db = await getDB();
+  const tx = db.transaction('tempFrames', 'readwrite');
+  const store = tx.objectStore('tempFrames');
+  for (const item of prepared) {
+    void store.put(item);
+  }
+  await tx.done;
+}
+
+export async function deleteTempFrame(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('tempFrames', id);
+}
+
+export async function clearAllTempFrames(): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.clear('tempFrames');
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+export async function pruneExpiredTempFrames(now = Date.now()): Promise<number> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('tempFrames');
+    const expiredIds = all.filter((f) => isTempFrameExpired(f.createdAt, now)).map((f) => f.id);
+    if (expiredIds.length === 0) return 0;
+    const tx = db.transaction('tempFrames', 'readwrite');
+    for (const id of expiredIds) {
+      void tx.objectStore('tempFrames').delete(id);
+    }
+    await tx.done;
+    return expiredIds.length;
+  } catch {
+    return 0;
+  }
+}
+
+function editStateForTempTone(frame: TempFrameRecord): PhotoEditState {
+  return {
+    ...DEFAULT_EDIT_STATE,
+    rotate: frame.rotate,
+    cleanInk: frame.toneMode === 'cleanInk',
+    autoPaper: frame.toneMode === 'autoPaper',
+  };
+}
+
+export async function commitTempFramesToJournal(params: {
+  frames: TempFrameRecord[];
+  mode: 'series' | 'separate';
+  tradition: Tradition | null;
+  masterIds: string[];
+  styleId: string;
+  date: string;
+  note?: string;
+  monument?: string;
+}): Promise<JournalEntry[]> {
+  const { frames, mode, tradition, masterIds, styleId, date, note = '', monument = '' } = params;
+  if (frames.length === 0) return [];
+
+  const created: JournalEntry[] = [];
+  const baseTime = Date.now();
+
+  if (mode === 'series') {
+    const mediaRecords: MediaRecord[] = [];
+    const photos: PhotoItem[] = [];
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const mediaId = createId('media');
+      const photoId = createId('photo');
+      const editState = editStateForTempTone(f);
+      const fullBuf = f.fullBuffer.slice(0);
+      const thumbBuf = f.thumbBuffer.slice(0);
+      mediaRecords.push({
+        id: mediaId,
+        fullBuffer: fullBuf,
+        thumbBuffer: thumbBuf,
+        meta: {
+          width: f.width,
+          height: f.height,
+          editState,
+          mimeType: f.mimeType || 'image/jpeg',
+        },
+      });
+      photos.push({
+        id: photoId,
+        mediaId,
+        addedAt: baseTime + i,
+        editState,
+      });
+    }
+    const entry: JournalEntry = {
+      id: createId('entry'),
+      date,
+      createdAt: baseTime,
+      updatedAt: baseTime,
+      tradition,
+      masterIds,
+      styleId,
+      monument,
+      note,
+      materials: {},
+      favorite: false,
+      needsReview: false,
+      coverPhotoId: photos[0].id,
+      photos,
+    };
+    await saveEntryAndMediaAtomic(entry, mediaRecords);
+    created.push(entry);
+  } else {
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const mediaId = createId('media');
+      const photoId = createId('photo');
+      const editState = editStateForTempTone(f);
+      const mediaRec: MediaRecord = {
+        id: mediaId,
+        fullBuffer: f.fullBuffer.slice(0),
+        thumbBuffer: f.thumbBuffer.slice(0),
+        meta: {
+          width: f.width,
+          height: f.height,
+          editState,
+          mimeType: f.mimeType || 'image/jpeg',
+        },
+      };
+      const entry: JournalEntry = {
+        id: createId('entry'),
+        date,
+        createdAt: baseTime + i,
+        updatedAt: baseTime + i,
+        tradition,
+        masterIds,
+        styleId,
+        monument,
+        note,
+        materials: {},
+        favorite: false,
+        needsReview: false,
+        coverPhotoId: photoId,
+        photos: [{ id: photoId, mediaId, addedAt: baseTime + i, editState }],
+      };
+      await saveEntryAndMediaAtomic(entry, [mediaRec]);
+      created.push(entry);
+    }
+  }
+
+  await clearAllTempFrames();
+  return created;
 }

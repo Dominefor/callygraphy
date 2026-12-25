@@ -387,7 +387,7 @@ export function StrokeOrderPlayer({
               onClick={() => handleSelectStyle(st.id)}
               className={`min-h-[34px] px-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
                 active
-                  ? 'bg-[#FF4D4D] text-white'
+                  ? 'bg-[#D93232] text-white'
                   : 'text-[var(--text-muted)] hover:text-[var(--text)]'
               }`}
             >
@@ -522,7 +522,7 @@ export function StrokeOrderPlayer({
               type="button"
               disabled={status !== 'ready'}
               onClick={handleAnimateAll}
-              className="min-h-[42px] px-3 rounded-xl bg-[#FF4D4D] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+              className="min-h-[42px] px-3 rounded-xl bg-[#D93232] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
             >
               <Play size={14} fill="currentColor" />
               Старт

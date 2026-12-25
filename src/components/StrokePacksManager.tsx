@@ -312,7 +312,7 @@ export function StrokePacksManager({
             <button
               type="button"
               onClick={() => void runQueue(confirmQueue.packs)}
-              className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold"
+              className="flex-1 min-h-[38px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold"
             >
               Начать загрузку
             </button>
@@ -353,7 +353,7 @@ export function StrokePacksManager({
               type="button"
               disabled={Boolean(activePackId)}
               onClick={() => void requestDownload(missingPacks)}
-              className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-[#FF4D4D] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-center leading-tight tabular-nums"
+              className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-[#D93232] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-center leading-tight tabular-nums"
             >
               <Download size={14} className="shrink-0" />
               <span>
@@ -443,7 +443,7 @@ export function StrokePacksManager({
                         type="button"
                         disabled={Boolean(activePackId)}
                         onClick={() => void requestDownload([pack])}
-                        className="min-h-[34px] px-3 rounded-xl bg-[#FF4D4D] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1"
+                        className="min-h-[34px] px-3 rounded-xl bg-[#D93232] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1"
                       >
                         <Download size={13} />
                         Скачать

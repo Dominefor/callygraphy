@@ -336,7 +336,7 @@ export function FrameEditorModal({
           type="button"
           onClick={() => void handleSave()}
           disabled={saving}
-          className="min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+          className="min-h-[44px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
         >
           <Check size={16} />
           {saving ? 'Сохранение…' : 'Готово'}
@@ -367,7 +367,7 @@ export function FrameEditorModal({
                 <button
                   type="button"
                   onClick={() => setPreviewRetry((n) => n + 1)}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold"
+                  className="min-h-[42px] px-4 rounded-xl bg-[#D93232] text-white text-xs font-semibold"
                 >
                   Повторить
                 </button>
@@ -447,7 +447,7 @@ export function FrameEditorModal({
             onPointerUp={() => setComparingOriginal(false)}
             onPointerLeave={() => setComparingOriginal(false)}
             onPointerCancel={() => setComparingOriginal(false)}
-            className="absolute bottom-3 right-4 min-h-[38px] px-3 rounded-xl bg-black/65 border border-white/20 text-xs font-semibold inline-flex items-center gap-1.5 backdrop-blur-sm select-none active:bg-[#FF4D4D]"
+            className="absolute bottom-3 right-4 min-h-[38px] px-3 rounded-xl bg-black/65 border border-white/20 text-xs font-semibold inline-flex items-center gap-1.5 backdrop-blur-sm select-none active:bg-[#D93232]"
           >
             <Eye size={14} />
             {comparingOriginal ? 'Оригинал' : 'До / После'}
@@ -469,7 +469,7 @@ export function FrameEditorModal({
             onClick={handleRotate}
             aria-pressed={mode === 'adjust'}
             className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
-              mode === 'adjust' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+              mode === 'adjust' ? 'bg-[#D93232] text-white' : 'bg-white/10 text-white'
             }`}
           >
             <RotateCw size={15} />
@@ -480,7 +480,7 @@ export function FrameEditorModal({
             disabled={saving}
             onClick={() => setMode(mode === 'perspective' ? 'adjust' : 'perspective')}
             className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
-              mode === 'perspective' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+              mode === 'perspective' ? 'bg-[#D93232] text-white' : 'bg-white/10 text-white'
             }`}
           >
             <Move size={15} />
@@ -491,7 +491,7 @@ export function FrameEditorModal({
             disabled={saving}
             onClick={() => setMode(mode === 'crop' ? 'adjust' : 'crop')}
             className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
-              mode === 'crop' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+              mode === 'crop' ? 'bg-[#D93232] text-white' : 'bg-white/10 text-white'
             }`}
           >
             <Crop size={15} />
@@ -535,7 +535,7 @@ export function FrameEditorModal({
                   active
                     ? t.id === 'cleanInk'
                       ? 'bg-[#F5BC2D] text-[#070102]'
-                      : 'bg-[#FF4D4D] text-white'
+                      : 'bg-[#D93232] text-white'
                     : 'text-white/75'
                 }`}
               >
@@ -553,7 +553,7 @@ export function FrameEditorModal({
               type="button"
               disabled={saving}
               onClick={applyPerspective}
-              className="min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+              className="min-h-[44px] px-4 rounded-xl bg-[#D93232] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
             >
               Выровнять
             </button>

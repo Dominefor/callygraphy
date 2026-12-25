@@ -185,7 +185,7 @@ export function MasterComparator({
               }}
               className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
                 active
-                  ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                  ? 'bg-[#D93232] text-white border-[#D93232]'
                   : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--divider)] hover:text-[var(--text)]'
               }`}
             >

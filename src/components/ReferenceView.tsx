@@ -13,6 +13,7 @@ import {
   EXTRA_BASIC_STROKES,
   STYLE_SPECIMEN_PATHS,
   YONG_EIGHT_STROKES,
+  YONG_PRINCIPLES_NOTE,
   YONG_VIEWBOX,
 } from '../data/calligraphyStrokes';
 import { extractHanChars, STROKE_COLLECTIONS } from '../data/strokeCollections';
@@ -260,7 +261,7 @@ export function ReferenceView({
           aria-pressed={onlyBookmarks}
           className={`shrink-0 min-h-[42px] px-3 rounded-2xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
             onlyBookmarks
-              ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+              ? 'bg-[#D93232] border-[#D93232] text-white'
               : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
           }`}
         >
@@ -442,7 +443,7 @@ export function ReferenceView({
           onClick={() => onChangeTradition('all')}
           className={`min-h-[42px] px-1 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
             traditionFilter === 'all'
-              ? 'bg-[#FF4D4D] text-white'
+              ? 'bg-[#D93232] text-white'
               : 'bg-[var(--surface)] text-[var(--text)]'
           }`}
         >
@@ -508,7 +509,7 @@ export function ReferenceView({
             <button
               type="button"
               onClick={() => setShowAddMaster(true)}
-              className="min-h-[38px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Plus size={14} strokeWidth={2.5} />
               Свой
@@ -565,7 +566,7 @@ export function ReferenceView({
                             }
                             className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                               bookmarks.masters.includes(m.id)
-                                ? 'bg-[#FF4D4D] text-white'
+                                ? 'bg-[#D93232] text-white'
                                 : 'bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
                             }`}
                           >
@@ -750,7 +751,7 @@ export function ReferenceView({
                           aria-label={isSaved ? `Убрать ${s.name} из закладок` : `Добавить ${s.name} в закладки`}
                           className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
                             isSaved
-                              ? 'bg-[#FF4D4D] text-white'
+                              ? 'bg-[#D93232] text-white'
                               : 'bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
                           }`}
                         >
@@ -782,10 +783,9 @@ export function ReferenceView({
         <div className="space-y-6">
           <section className="p-4 sm:p-6 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-5">
             <div>
-              <h2 className="text-xl font-semibold">Восемь правил иероглифа 永</h2>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                Нажмите на любую черту прямо внутри иероглифа или в списке ниже — увидите
-                траекторию входа, нажима и завершения кисти.
+              <h2 className="text-xl font-semibold">Восемь принципов иероглифа 永 (Юнцзы бафа)</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
+                {YONG_PRINCIPLES_NOTE}
               </p>
             </div>
 
@@ -850,7 +850,7 @@ export function ReferenceView({
                         onClick={() => handleSelectYong(idx)}
                         className={`min-h-[42px] px-1 rounded-xl text-xs font-semibold flex flex-col items-center justify-center transition-colors border ${
                           isActive
-                            ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                            ? 'bg-[#D93232] text-white border-[#D93232]'
                             : 'bg-[var(--bg)] text-[var(--text)] border-[var(--divider)]'
                         }`}
                       >
@@ -886,7 +886,7 @@ export function ReferenceView({
                   <button
                     type="button"
                     onClick={handlePlayStroke}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    className="min-h-[40px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
                   >
                     <Play size={14} fill="currentColor" />
                     Ход кисти
@@ -1092,7 +1092,7 @@ export function ReferenceView({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C82E2E] dark:text-[#FF8E8E]">
-                      <span className="w-5 h-5 rounded-md bg-[#FF4D4D] text-white inline-flex items-center justify-center text-[11px] tabular-nums">
+                      <span className="w-5 h-5 rounded-md bg-[#D93232] text-white inline-flex items-center justify-center text-[11px] tabular-nums">
                         {st.step}
                       </span>
                       {st.pinyin}
@@ -1179,7 +1179,7 @@ export function ReferenceView({
                     if (onOpenOfflinePacks) onOpenOfflinePacks();
                     else setShowPacksManager(true);
                   }}
-                  className="min-h-[34px] px-3 rounded-xl bg-[#FF4D4D] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  className="min-h-[34px] px-3 rounded-xl bg-[#D93232] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Package size={14} />
                   Скачать офлайн-пакеты
@@ -1234,7 +1234,7 @@ export function ReferenceView({
                     />
                     <button
                       type="submit"
-                      className="shrink-0 min-h-[42px] px-4 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold whitespace-nowrap"
+                      className="shrink-0 min-h-[42px] px-4 rounded-xl bg-[#D93232] text-white text-xs font-semibold whitespace-nowrap"
                     >
                       Показать
                     </button>
@@ -1271,7 +1271,7 @@ export function ReferenceView({
                             lang="zh-Hant"
                             className={`min-w-[40px] min-h-[40px] px-2 rounded-xl text-lg font-medium border transition-colors ${
                               active
-                                ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                                ? 'bg-[#D93232] text-white border-[#D93232]'
                                 : 'bg-[var(--surface)] text-[var(--text)] border-[var(--divider)]'
                             }`}
                           >
@@ -1321,7 +1321,7 @@ export function ReferenceView({
                           aria-pressed={active}
                           className={`min-h-[44px] rounded-xl text-xl font-medium border transition-colors ${
                             active
-                              ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                              ? 'bg-[#D93232] text-white border-[#D93232]'
                               : 'bg-[var(--bg)] text-[var(--text)] border-[var(--divider)] hover:border-[var(--divider-strong)]'
                           }`}
                         >
@@ -1413,7 +1413,7 @@ export function ReferenceView({
             />
             <button
               type="submit"
-              className="w-full min-h-[48px] rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold"
+              className="w-full min-h-[48px] rounded-xl bg-[#D93232] text-white text-sm font-semibold"
             >
               Сохранить мастера
             </button>

@@ -47,7 +47,7 @@ export function AppearanceSettingsPage({
                 onClick={() => void onUpdateSettings({ ...settings, theme: t.id })}
                 className={`min-h-[60px] px-2 py-3 rounded-2xl flex flex-col items-center justify-center gap-1.5 text-xs font-semibold transition-colors ${
                   active
-                    ? 'bg-[#FF4D4D] text-white'
+                    ? 'bg-[#D93232] text-white'
                     : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)] hover:text-[var(--text)]'
                 }`}
               >
@@ -102,7 +102,7 @@ export function AppearanceSettingsPage({
                 <span
                   className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     active
-                      ? 'bg-[#FF4D4D] text-white'
+                      ? 'bg-[#D93232] text-white'
                       : 'bg-[var(--surface)] border border-[var(--divider)] text-transparent'
                   }`}
                 >

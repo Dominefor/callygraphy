@@ -139,7 +139,7 @@ export function OnboardingFlow({
                       </div>
                       <span
                         className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
-                          active ? 'bg-[#FF4D4D] text-white' : 'bg-[var(--surface-2)] text-transparent'
+                          active ? 'bg-[#D93232] text-white' : 'bg-[var(--surface-2)] text-transparent'
                         }`}
                       >
                         <Check size={14} strokeWidth={3} />
@@ -258,7 +258,7 @@ export function OnboardingFlow({
                   <button
                     type="button"
                     onClick={install}
-                    className="min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold inline-flex items-center gap-2"
+                    className="min-h-[48px] px-5 rounded-xl bg-[#D93232] text-white text-base font-semibold inline-flex items-center gap-2"
                   >
                     <Download size={18} />
                     Установить «Мечта и тушь»
@@ -334,7 +334,7 @@ export function OnboardingFlow({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[48px] px-6 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold"
+              className="min-h-[48px] px-6 rounded-xl bg-[#D93232] text-white text-base font-semibold"
             >
               Понятно
             </button>
@@ -342,7 +342,7 @@ export function OnboardingFlow({
             <button
               type="button"
               onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2)}
-              className="min-h-[48px] px-6 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold inline-flex items-center gap-2"
+              className="min-h-[48px] px-6 rounded-xl bg-[#D93232] text-white text-base font-semibold inline-flex items-center gap-2"
             >
               Далее
               <ArrowRight size={18} />
@@ -351,7 +351,7 @@ export function OnboardingFlow({
             <button
               type="button"
               onClick={() => onComplete(traditions, seal)}
-              className="min-h-[48px] px-7 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold inline-flex items-center gap-2"
+              className="min-h-[48px] px-7 rounded-xl bg-[#D93232] text-white text-base font-semibold inline-flex items-center gap-2"
             >
               Начать
               <ArrowRight size={18} />

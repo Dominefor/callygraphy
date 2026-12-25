@@ -87,6 +87,7 @@ interface EntryDetailModalProps {
   onClose: () => void;
   onUpdated: (entry: JournalEntry) => void;
   onDeleted: (entryId: string) => void;
+  onRequestDelete?: (entryId: string) => void;
   onPeek: (target: PeekTarget) => void;
   onComparePair: (entryId: string, photoId?: string) => void;
   onSelectForCompare?: (target: StudioCompareTarget) => void;
@@ -105,6 +106,7 @@ export function EntryDetailModal({
   onClose,
   onUpdated,
   onDeleted,
+  onRequestDelete,
   onPeek,
   onComparePair,
   onSelectForCompare,
@@ -510,6 +512,11 @@ export function EntryDetailModal({
   };
 
   const handleDelete = async () => {
+    if (onRequestDelete) {
+      onRequestDelete(entry.id);
+      onClose();
+      return;
+    }
     await deleteEntry(entry.id);
     onDeleted(entry.id);
     onClose();
@@ -579,7 +586,7 @@ export function EntryDetailModal({
             aria-pressed={entry.favorite}
             className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
               entry.favorite
-                ? 'bg-[#FF4D4D] text-white'
+                ? 'bg-[#D93232] text-white'
                 : 'bg-[var(--surface)] text-[var(--text)]'
             }`}
           >
@@ -889,8 +896,8 @@ export function EntryDetailModal({
                       className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-60 ${
                         active
                           ? modeBtn.id === 'cleanInk'
-                            ? 'bg-[#070102] text-white dark:bg-[#FF4D4D] dark:text-white shadow-sm'
-                            : 'bg-[#FF4D4D] text-white shadow-sm'
+                            ? 'bg-[#070102] text-white dark:bg-[#D93232] dark:text-white shadow-sm'
+                            : 'bg-[#D93232] text-white shadow-sm'
                           : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                       }`}
                     >
@@ -969,7 +976,7 @@ export function EntryDetailModal({
               }}
               className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
                 compareCandidateKey === `${entry.id}:${activePhoto?.id ?? ''}`
-                  ? 'bg-[#FF4D4D] text-white'
+                  ? 'bg-[#D93232] text-white'
                   : 'bg-[var(--surface)] text-[var(--text)]'
               }`}
             >

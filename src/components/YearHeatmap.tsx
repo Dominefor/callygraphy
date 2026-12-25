@@ -13,8 +13,8 @@ const LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
   0: 'bg-black/[0.04] dark:bg-white/[0.05] text-[#8B7F79] dark:text-[#8E837B] border-black/[0.06] dark:border-white/[0.06]',
   1: 'bg-[#FF4D4D]/12 dark:bg-[#FF4D4D]/18 text-[#7E2B2B] dark:text-[#FFD6D6] border-[#FF4D4D]/20',
   2: 'bg-[#FF4D4D]/26 dark:bg-[#FF4D4D]/32 text-[#6B1D1D] dark:text-[#FFE3E3] border-[#FF4D4D]/30',
-  3: 'bg-[#FF4D4D]/52 dark:bg-[#FF4D4D]/55 text-white border-[#FF4D4D]/45',
-  4: 'bg-[#D93B3B] dark:bg-[#FF4D4D]/80 text-white border-[#D93B3B]/70',
+  3: 'bg-[#FF4D4D]/36 dark:bg-[#FF4D4D]/45 text-[#4B1111] dark:text-white border-[#FF4D4D]/40',
+  4: 'bg-[#D93232] dark:bg-[#D93232] text-white border-[#D93232]/80',
 };
 
 function pluralSheets(n: number): string {

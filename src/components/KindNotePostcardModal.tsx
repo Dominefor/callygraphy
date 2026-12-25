@@ -265,7 +265,7 @@ export function KindNotePostcardModal({
               aria-label={isFavorite ? 'Убрать записку из любимых' : 'Сохранить записку в любимые'}
               aria-pressed={isFavorite}
               className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors ${
-                isFavorite ? 'bg-[#FF4D4D] text-white' : 'bg-[var(--surface)] text-[var(--text)]'
+                isFavorite ? 'bg-[#D93232] text-white' : 'bg-[var(--surface)] text-[var(--text)]'
               }`}
             >
               <Heart size={17} fill={isFavorite ? 'currentColor' : 'none'} />
@@ -359,7 +359,7 @@ export function KindNotePostcardModal({
             type="button"
             disabled={exporting}
             onClick={() => void handleShare()}
-            className="w-full min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+            className="w-full min-h-[48px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-60"
           >
             <Share2 size={16} />
             {exporting ? 'Создаю PNG…' : 'Сохранить / поделиться открыткой'}

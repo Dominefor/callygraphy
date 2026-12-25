@@ -509,7 +509,7 @@ export function StorageSettingsPage({
             type="button"
             disabled={busy}
             onClick={() => void handleExportZip()}
-            className="min-h-[46px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-2"
+            className="min-h-[46px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center gap-2"
           >
             <Download size={17} />
             Экспорт копии .zip
@@ -562,7 +562,7 @@ export function StorageSettingsPage({
                 }
                 className={`min-h-[56px] p-2.5 rounded-2xl text-left border transition-colors flex flex-col justify-between ${
                   active
-                    ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                    ? 'bg-[#D93232] border-[#D93232] text-white'
                     : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
                 }`}
               >
@@ -613,7 +613,7 @@ export function StorageSettingsPage({
               aria-label="Диагностический выбор фото из галереи или файлов"
               disabled={diagBusy}
               onChange={(e) => void handleDiagnosticInputChange('Галерея / Файлы (accept="image/*")', e)}
-              className="block w-full text-xs text-[var(--text)] file:mr-2.5 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#FF4D4D] file:text-white cursor-pointer"
+              className="block w-full text-xs text-[var(--text)] file:mr-2.5 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#D93232] file:text-white cursor-pointer"
             />
           </div>
 

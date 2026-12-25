@@ -25,10 +25,13 @@ import {
   addImportLog,
   DEFAULT_SETTINGS,
   deleteEntriesAndMedia,
+  exportBackupZip,
   getAllEntries,
+  getAllTempFrames,
   getMergedMasters,
   loadSettings,
   migrateLegacyBlobMediaRecords,
+  pruneExpiredTempFrames,
   saveSettings,
 } from './utils/db';
 import {
@@ -39,6 +42,12 @@ import {
 import { createId } from './utils/image';
 import type { SettingsSubpageId } from './utils/settingsSummary';
 import { orderComparePairByDate } from './utils/studioFilters';
+import { shareOrDownloadBlob } from './utils/studioExport';
+import {
+  filterVisibleEntries,
+  formatUndoDeleteMessage,
+  UNDO_DELETE_WINDOW_MS,
+} from './utils/undoQueue';
 import { isDemoEntry } from './utils/demoDetector';
 import { UmeFlowerMark } from './components/brand/UmeFlowerMark';
 import { TraditionFlowerBadge } from './components/brand/TraditionFlowerBadge';
@@ -61,6 +70,7 @@ import {
   type AddEntryResultSummary,
   type RootPickedBatch,
 } from './components/AddEntrySheet';
+import { ExpressStudioModal, EXPRESS_OPEN_STORAGE_KEY } from './components/ExpressStudioModal';
 import { EntryDetailModal } from './components/EntryDetailModal';
 import { PeekSheet } from './components/PeekSheet';
 import { GlossaryPopoverProvider } from './components/GlossaryTermText';
@@ -92,6 +102,7 @@ export default function App() {
   const [studioPrefill, setStudioPrefill] = useState<StudioPrefill | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
+  const [expressOpen, setExpressOpen] = useState(false);
   const [addPrefill, setAddPrefill] = useState<AddEntryPrefill | null>(null);
   const [rootPickedBatch, setRootPickedBatch] = useState<RootPickedBatch | null>(null);
   const batchNonceRef = useRef(0);
@@ -102,6 +113,13 @@ export default function App() {
   const [activeNoteToast, setActiveNoteToast] = useState<KindNoteItem | null>(null);
   const [postcardNote, setPostcardNote] = useState<KindNoteItem | null>(null);
   const noteToastTimerRef = useRef<number | null>(null);
+  const [backupExportBusy, setBackupExportBusy] = useState(false);
+
+  // Soft 6-second Undo deletion queue
+  const [pendingDeletionIds, setPendingDeletionIds] = useState<string[]>([]);
+  const [undoDeleteCount, setUndoDeleteCount] = useState<number>(0);
+  const pendingDeletionRef = useRef<string[]>([]);
+  const undoTimerRef = useRef<number | null>(null);
 
   const showKindNoteToast = useCallback(
     (category: 'afterUpload' | 'gentle') => {
@@ -154,9 +172,20 @@ export default function App() {
     refreshAll()
       .catch(() => {})
       .finally(() => setReady(true));
-    // Silent non-blocking migration of legacy Blob records to ArrayBuffer (WebKit Bug #188438)
+    // Silent non-blocking migration of legacy Blob records + prune tempFrames > 24h & resume Express Studio if interrupted by iOS camera
     const timer = window.setTimeout(() => {
       void migrateLegacyBlobMediaRecords().catch(() => {});
+      void pruneExpiredTempFrames()
+        .then(async () => {
+          const expressFlag =
+            typeof window !== 'undefined' &&
+            window.localStorage.getItem(EXPRESS_OPEN_STORAGE_KEY) === '1';
+          if (expressFlag) {
+            await getAllTempFrames();
+            setExpressOpen(true);
+          }
+        })
+        .catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
   }, [refreshAll]);
@@ -488,13 +517,92 @@ export default function App() {
     }
   };
 
-  const handleDeleteEntries = async (entryIds: string[]) => {
-    const res = await deleteEntriesAndMedia(entryIds);
+  const flushPendingDeletions = useCallback(async () => {
+    const ids = pendingDeletionRef.current;
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    if (ids.length === 0) {
+      setPendingDeletionIds([]);
+      setUndoDeleteCount(0);
+      return;
+    }
+    pendingDeletionRef.current = [];
+    setPendingDeletionIds([]);
+    setUndoDeleteCount(0);
+    await deleteEntriesAndMedia(ids);
     await refreshAll();
-    if (selectedEntryId && entryIds.includes(selectedEntryId)) {
+  }, [refreshAll]);
+
+  const handleRequestSoftDelete = useCallback(
+    (entryIds: string[]) => {
+      if (entryIds.length === 0) return;
+      if (pendingDeletionRef.current.length > 0) {
+        const prevIds = pendingDeletionRef.current;
+        if (undoTimerRef.current) {
+          window.clearTimeout(undoTimerRef.current);
+          undoTimerRef.current = null;
+        }
+        pendingDeletionRef.current = [];
+        void deleteEntriesAndMedia(prevIds).then(() => refreshAll());
+      }
+      pendingDeletionRef.current = entryIds;
+      setPendingDeletionIds(entryIds);
+      setUndoDeleteCount(entryIds.length);
+
+      if (selectedEntryId && entryIds.includes(selectedEntryId)) {
+        setSelectedEntryId(null);
+      }
+      if (compareCandidate && entryIds.includes(compareCandidate.entryId)) {
+        setCompareCandidate(null);
+      }
+
+      undoTimerRef.current = window.setTimeout(() => {
+        void flushPendingDeletions();
+      }, UNDO_DELETE_WINDOW_MS);
+    },
+    [compareCandidate, flushPendingDeletions, refreshAll, selectedEntryId]
+  );
+
+  const handleUndoDelete = useCallback(() => {
+    if (undoTimerRef.current) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    pendingDeletionRef.current = [];
+    setPendingDeletionIds([]);
+    setUndoDeleteCount(0);
+  }, []);
+
+  useEffect(() => {
+    const flushOnLeave = () => {
+      const ids = pendingDeletionRef.current;
+      if (ids.length > 0) {
+        pendingDeletionRef.current = [];
+        void deleteEntriesAndMedia(ids);
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+      if (undoTimerRef.current) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleDeleteDemoEntries = async () => {
+    const demoIds = entries.filter((e) => isDemoEntry(e)).map((e) => e.id);
+    if (demoIds.length === 0) return;
+    const res = await deleteEntriesAndMedia(demoIds);
+    await refreshAll();
+    if (selectedEntryId && demoIds.includes(selectedEntryId)) {
       setSelectedEntryId(null);
     }
-    if (compareCandidate && entryIds.includes(compareCandidate.entryId)) {
+    if (compareCandidate && demoIds.includes(compareCandidate.entryId)) {
       setCompareCandidate(null);
     }
     setJournalToast({
@@ -502,26 +610,47 @@ export default function App() {
     });
   };
 
-  const handleDeleteDemoEntries = async () => {
-    const demoIds = entries.filter((e) => isDemoEntry(e)).map((e) => e.id);
-    if (demoIds.length === 0) return;
-    await handleDeleteEntries(demoIds);
+  const handleExportBackupFromBanner = async () => {
+    if (backupExportBusy) return;
+    setBackupExportBusy(true);
+    try {
+      const { blob, filename } = await exportBackupZip();
+      await shareOrDownloadBlob(blob, filename);
+      await refreshAll();
+      setJournalToast({ message: `Резервная копия ${filename} создана.` });
+    } catch (err) {
+      setJournalToast({ message: `Не удалось создать .zip: ${formatDetailedError(err)}` });
+    } finally {
+      setBackupExportBusy(false);
+    }
   };
 
+  const handleDismissBackupReminder = () => {
+    void handleUpdateSettings({
+      ...settings,
+      backupReminderDismissedAt: Date.now(),
+    });
+  };
+
+  const visibleEntries = useMemo(
+    () => filterVisibleEntries(entries, pendingDeletionIds),
+    [entries, pendingDeletionIds]
+  );
+
   const selectedEntryIndex = selectedEntryId
-    ? entries.findIndex((e) => e.id === selectedEntryId)
+    ? visibleEntries.findIndex((e) => e.id === selectedEntryId)
     : -1;
-  const selectedEntry = selectedEntryIndex >= 0 ? entries[selectedEntryIndex] : null;
+  const selectedEntry = selectedEntryIndex >= 0 ? visibleEntries[selectedEntryIndex] : null;
   const hasPrevEntry = selectedEntryIndex > 0;
-  const hasNextEntry = selectedEntryIndex >= 0 && selectedEntryIndex < entries.length - 1;
+  const hasNextEntry = selectedEntryIndex >= 0 && selectedEntryIndex < visibleEntries.length - 1;
   const handleNavigateEntry = (dir: 'prev' | 'next') => {
     if (selectedEntryIndex < 0) return;
     const nextIdx = dir === 'prev' ? selectedEntryIndex - 1 : selectedEntryIndex + 1;
-    const target = entries[nextIdx];
+    const target = visibleEntries[nextIdx];
     if (target) setSelectedEntryId(target.id);
   };
   const compareCandidateEntry = compareCandidate
-    ? entries.find((e) => e.id === compareCandidate.entryId) ?? null
+    ? visibleEntries.find((e) => e.id === compareCandidate.entryId) ?? null
     : null;
   const compareCandidatePhoto = compareCandidateEntry
     ? (compareCandidate?.photoId
@@ -609,7 +738,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAddOpen(true)}
-              className="hidden lg:inline-flex min-h-[40px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="hidden lg:inline-flex min-h-[40px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Plus size={18} strokeWidth={2.5} />
               Добавить
@@ -701,7 +830,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleShowAllEntries}
-                  className="min-h-[32px] px-3 rounded-xl bg-[#FF4D4D] text-white font-semibold"
+                  className="min-h-[32px] px-3 rounded-xl bg-[#D93232] text-white font-semibold"
                 >
                   Показать все
                 </button>
@@ -720,7 +849,7 @@ export default function App() {
 
         {activeTab === 'journal' && (
           <JournalView
-            entries={entries}
+            entries={visibleEntries}
             masters={masters}
             styles={INITIAL_STYLES}
             filter={filter}
@@ -732,7 +861,7 @@ export default function App() {
             onPeek={setPeekTarget}
             onLaunchStudio={handleLaunchStudio}
             onSelectForCompare={handleSelectForCompare}
-            onDeleteEntries={handleDeleteEntries}
+            onDeleteEntries={async (ids) => handleRequestSoftDelete(ids)}
             onDeleteDemoEntries={handleDeleteDemoEntries}
             onEntryUpdated={(next) =>
               setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
@@ -740,12 +869,15 @@ export default function App() {
             settings={settings}
             onToggleFavoriteNote={handleToggleFavoriteNote}
             onOpenPostcard={setPostcardNote}
+            onExportBackup={handleExportBackupFromBanner}
+            onDismissBackupReminder={handleDismissBackupReminder}
+            backupExportBusy={backupExportBusy}
           />
         )}
 
         {activeTab === 'studio' && (
           <StudioView
-            entries={entries}
+            entries={visibleEntries}
             masters={masters}
             settings={settings}
             prefill={studioPrefill}
@@ -800,7 +932,7 @@ export default function App() {
               compactError
               className="w-full h-full object-cover"
             />
-            <span className="absolute top-0.5 left-0.5 px-1 rounded bg-[#FF4D4D] text-white text-[9px] font-bold leading-tight">
+            <span className="absolute top-0.5 left-0.5 px-1 rounded bg-[#D93232] text-white text-[9px] font-bold leading-tight">
               А
             </span>
           </div>
@@ -821,6 +953,27 @@ export default function App() {
             className="shrink-0 min-h-[36px] px-2.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-xs font-semibold text-[var(--text)]"
           >
             Отмена
+          </button>
+        </div>
+      )}
+
+      {undoDeleteCount > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="undo-delete-toast"
+          className="fixed bottom-[calc(4.9rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[62] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
+        >
+          <span className="text-xs sm:text-sm font-medium tabular-nums">
+            {formatUndoDeleteMessage(undoDeleteCount)}
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            data-testid="undo-delete-btn"
+            className="min-h-[34px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold shrink-0"
+          >
+            Отменить
           </button>
         </div>
       )}
@@ -846,6 +999,32 @@ export default function App() {
         }}
         onCreated={(summary) => void handleEntriesCreated(summary)}
         onOpenJournalFeed={handleShowAllEntries}
+        onOpenExpressStudio={() => setExpressOpen(true)}
+      />
+
+      <ExpressStudioModal
+        open={expressOpen}
+        settings={settings}
+        masters={masters}
+        styles={INITIAL_STYLES}
+        onClose={() => setExpressOpen(false)}
+        onSavedToJournal={(created) => {
+          setExpressOpen(false);
+          void refreshAll().then(() => {
+            setFilter(EMPTY_FILTER);
+            setActiveTab('journal');
+            setForceFeedNonce((n) => n + 1);
+            setJournalToast({
+              message: `Сохранено из экспресс-студии: ${created.length} ${pluralize(
+                created.length,
+                'запись',
+                'записи',
+                'записей'
+              )}.`,
+            });
+          });
+        }}
+        onToast={(msg) => setJournalToast({ message: msg })}
       />
 
       {selectedEntry && (
@@ -868,6 +1047,7 @@ export default function App() {
             if (compareCandidate?.entryId === id) setCompareCandidate(null);
             void refreshAll();
           }}
+          onRequestDelete={(id) => handleRequestSoftDelete([id])}
           onPeek={setPeekTarget}
           onSelectForCompare={handleSelectForCompare}
           onCompareWithReference={handleCompareWithReference}
@@ -894,7 +1074,7 @@ export default function App() {
               aria-pressed={(settings.kindNotesFavorites ?? []).includes(activeNoteToast.id)}
               className={`w-8 h-8 rounded-lg flex items-center justify-center ${
                 (settings.kindNotesFavorites ?? []).includes(activeNoteToast.id)
-                  ? 'bg-[#FF4D4D] text-white'
+                  ? 'bg-[#D93232] text-white'
                   : 'bg-black/[0.05] dark:bg-white/10 text-[#6D625E] dark:text-[#E5DACB]'
               }`}
             >
@@ -936,7 +1116,7 @@ export default function App() {
           seal={settings.seal}
           isFavorite={(settings.kindNotesFavorites ?? []).includes(postcardNote.id)}
           onToggleFavorite={handleToggleFavoriteNote}
-          latestEntry={selectedEntry ?? entries[0] ?? null}
+          latestEntry={selectedEntry ?? visibleEntries[0] ?? null}
           onClose={() => setPostcardNote(null)}
         />
       )}

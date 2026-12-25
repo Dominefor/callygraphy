@@ -485,7 +485,7 @@ export function PressureBrushPad({
         type="button"
         disabled={strokeCount === 0 || saving}
         onClick={() => void handleSaveToJournal()}
-        className="w-full min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+        className="w-full min-h-[44px] px-4 rounded-xl bg-[#D93232] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
       >
         {savedNotice ? <Check size={15} /> : <BookmarkPlus size={15} />}
         {saving ? 'Сохраняю лист...' : 'Сохранить лист в Журнал'}

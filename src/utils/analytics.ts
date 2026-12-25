@@ -1,10 +1,11 @@
-import type { JournalEntry, StyleProfile, Tradition } from '../types/models';
+import type { JournalEntry, MasterProfile, StyleProfile, Tradition } from '../types/models';
 
 export interface EntryFilter {
   traditions: Tradition[]; // empty = all
   masterIds: string[]; // empty = all
   styleId: string | 'all';
   monumentQuery: string;
+  searchQuery?: string;
   onlyFavorites: boolean;
   onlyNeedsReview: boolean;
   onlyUnsorted?: boolean;
@@ -16,6 +17,7 @@ export const EMPTY_FILTER: EntryFilter = {
   masterIds: [],
   styleId: 'all',
   monumentQuery: '',
+  searchQuery: '',
   onlyFavorites: false,
   onlyNeedsReview: false,
   onlyUnsorted: false,
@@ -30,8 +32,50 @@ export function getActiveTraditionTheme(traditions: Tradition[]): Tradition | 'a
   return traditions.length === 1 ? traditions[0] : 'all';
 }
 
-export function filterEntries(entries: JournalEntry[], filter: EntryFilter): JournalEntry[] {
+export function matchesJournalSearch(
+  entry: JournalEntry,
+  rawQuery: string,
+  masters: MasterProfile[] = [],
+  styles: StyleProfile[] = []
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+
+  const masterParts = entry.masterIds
+    .map((id) => masters.find((m) => m.id === id))
+    .filter((m): m is MasterProfile => Boolean(m))
+    .flatMap((m) => [m.name, m.nativeName]);
+
+  const styleObj = styles.find((s) => s.id === entry.styleId);
+  const styleParts = styleObj ? [styleObj.name, styleObj.nativeName] : [];
+
+  const dateParts = entry.date
+    ? [entry.date, formatShortDateRu(entry.date), formatDateRu(entry.date)]
+    : [];
+
+  const hay = [
+    entry.monument,
+    entry.note,
+    entry.materials?.paper ?? '',
+    entry.materials?.brush ?? '',
+    entry.materials?.ink ?? '',
+    ...masterParts,
+    ...styleParts,
+    ...dateParts,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return hay.includes(q);
+}
+
+export function filterEntries(
+  entries: JournalEntry[],
+  filter: EntryFilter,
+  ctx?: { masters?: MasterProfile[]; styles?: StyleProfile[] }
+): JournalEntry[] {
   const q = filter.monumentQuery.trim().toLowerCase();
+  const searchQ = (filter.searchQuery ?? '').trim();
   return entries.filter((entry) => {
     if (filter.onlyFavorites && !entry.favorite) return false;
     if (filter.onlyNeedsReview && !entry.needsReview) return false;
@@ -50,6 +94,9 @@ export function filterEntries(entries: JournalEntry[], filter: EntryFilter): Jou
     if (q) {
       const hay = `${entry.monument} ${entry.note}`.toLowerCase();
       if (!hay.includes(q)) return false;
+    }
+    if (searchQ && !matchesJournalSearch(entry, searchQ, ctx?.masters, ctx?.styles)) {
+      return false;
     }
     return true;
   });

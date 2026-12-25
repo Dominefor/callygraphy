@@ -1118,7 +1118,7 @@ export function StudioView({
               onClick={() => setFormat(f)}
               className={`min-h-[42px] rounded-xl text-xs font-semibold tabular-nums transition-colors ${
                 format === f
-                  ? 'bg-[#FF4D4D] text-white'
+                  ? 'bg-[#D93232] text-white'
                   : 'bg-[var(--surface)] text-[var(--text)]'
               }`}
             >
@@ -1456,7 +1456,7 @@ export function StudioView({
                   type="button"
                   onClick={() => void handleExportCollage()}
                   disabled={selectedCandidates.length === 0}
-                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#D93232] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
                 >
                   <Share2 size={17} />
                   Сохранить коллаж (PNG)
@@ -1609,7 +1609,7 @@ export function StudioView({
                             }}
                             className={`min-h-[60px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors overflow-hidden ${
                               active
-                                ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white shadow-sm'
+                                ? 'bg-[#D93232] border-[#FF4D4D] text-white shadow-sm'
                                 : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
                             }`}
                           >
@@ -1731,7 +1731,7 @@ export function StudioView({
                             onClick={() => setGifQuality(opt.id)}
                             className={`min-h-[52px] p-2 rounded-xl text-left border transition-colors ${
                               active
-                                ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                                ? 'bg-[#D93232] border-[#FF4D4D] text-white'
                                 : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
                             }`}
                           >
@@ -1754,7 +1754,7 @@ export function StudioView({
                       type="button"
                       disabled={exportProgress !== null || selectedCandidates.length === 0}
                       onClick={() => void handleExportGif()}
-                      className="min-h-[50px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                      className="min-h-[50px] px-4 rounded-xl bg-[#D93232] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
                     >
                       <Download size={17} />
                       Экспорт GIF
@@ -1832,7 +1832,7 @@ export function StudioView({
                                 type="button"
                                 disabled={exportProgress !== null}
                                 onClick={() => void handleExportGif('ultra')}
-                                className="min-h-[36px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold disabled:opacity-50"
+                                className="min-h-[36px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold disabled:opacity-50"
                               >
                                 Сжать сильнее (до 400px / 48 цветов)
                               </button>
@@ -1993,7 +1993,7 @@ export function StudioView({
                     aria-pressed={aligningOverlay}
                     className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
                       aligningOverlay
-                        ? 'bg-[#FF4D4D] text-white'
+                        ? 'bg-[#D93232] text-white'
                         : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)]'
                     }`}
                   >
@@ -2041,7 +2041,7 @@ export function StudioView({
             <button
               type="button"
               onClick={() => void handleExportCompare()}
-              className="w-full min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+              className="w-full min-h-[48px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
             >
               <Share2 size={17} />
               Сохранить сравнение (PNG)
@@ -2097,7 +2097,7 @@ export function StudioView({
                   onClick={() => setCompareMode(m.id)}
                   className={`min-h-[40px] rounded-xl text-xs font-semibold ${
                     compareMode === m.id
-                      ? 'bg-[#FF4D4D] text-white'
+                      ? 'bg-[#D93232] text-white'
                       : 'bg-[var(--bg)] text-[var(--text-muted)]'
                   }`}
                 >

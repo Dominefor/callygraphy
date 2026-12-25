@@ -227,7 +227,7 @@ export function LibrarySettingsPage({
             <button
               type="submit"
               disabled={savingMaster || !mName.trim()}
-              className="w-full min-h-[44px] rounded-xl bg-[#FF4D4D] disabled:opacity-45 text-white text-xs font-semibold"
+              className="w-full min-h-[44px] rounded-xl bg-[#D93232] disabled:opacity-45 text-white text-xs font-semibold"
             >
               {savingMaster ? 'Сохраняю...' : 'Добавить мастера'}
             </button>

@@ -212,12 +212,28 @@ export interface StyleProfile {
   sampleChar: string;
 }
 
+export interface TempFrameRecord {
+  id: string;
+  order: number;
+  createdAt: number;
+  /** Strictly ArrayBuffer storage (WebKit Bug #188438 safe — never Blob/File) */
+  fullBuffer: ArrayBuffer;
+  thumbBuffer: ArrayBuffer;
+  mimeType: string;
+  width: number;
+  height: number;
+  rotate: 0 | 90 | 180 | 270;
+  toneMode: 'original' | 'autoPaper' | 'cleanInk';
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   defaultTraditions: Tradition[];
   seal: SealProfile;
   onboardingDone: boolean;
   lastBackupAt?: number;
+  entriesCountAtLastBackup?: number;
+  backupReminderDismissedAt?: number;
   photoQuality?: PhotoQualityPreset;
   customMonuments: string[];
   customMaterials: {

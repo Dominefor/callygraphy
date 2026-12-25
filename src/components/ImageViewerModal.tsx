@@ -489,7 +489,7 @@ export function ImageViewerModal({
               onClose();
               onCopyWork();
             }}
-            className="w-full min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
           >
             <Brush size={16} />
             Копировать этот памятник

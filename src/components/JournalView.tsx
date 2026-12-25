@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   ChevronRight,
+  Download,
   Film,
   Flag,
   Heart,
@@ -47,6 +48,7 @@ import {
 import { saveEntry } from '../utils/db';
 import { rotateMedia90 } from '../utils/rotateMedia';
 import { isDemoEntry } from '../utils/demoDetector';
+import { shouldShowBackupReminder } from '../utils/backupReminder';
 import {
   computeCommemorativeSeals,
   computeEvolutionTriplet,
@@ -88,6 +90,9 @@ interface JournalViewProps {
   settings?: AppSettings;
   onToggleFavoriteNote?: (noteId: string) => void;
   onOpenPostcard?: (note: KindNoteItem) => void;
+  onExportBackup?: () => Promise<void> | void;
+  onDismissBackupReminder?: () => void;
+  backupExportBusy?: boolean;
 }
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -111,12 +116,16 @@ export function JournalView({
   settings,
   onToggleFavoriteNote,
   onOpenPostcard,
+  onExportBackup,
+  onDismissBackupReminder,
+  backupExportBusy = false,
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [menuSheetOpen, setMenuSheetOpen] = useState(false);
   const [sealsSheetOpen, setSealsSheetOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(() => Boolean(filter.searchQuery?.trim()));
   const [unsortedStripDismissed, setUnsortedStripDismissed] = useState(false);
   const [selectedDayEntries, setSelectedDayEntries] = useState<{ date: string; list: JournalEntry[] } | null>(null);
 
@@ -186,8 +195,13 @@ export function JournalView({
   );
 
   const filtered = useMemo(
-    () => filterEntries(entries, effectiveFilter),
-    [entries, effectiveFilter]
+    () => filterEntries(entries, effectiveFilter, { masters, styles }),
+    [entries, effectiveFilter, masters, styles]
+  );
+
+  const backupReminder = useMemo(
+    () => (settings ? shouldShowBackupReminder(entries, settings) : { show: false, newWorksCount: 0 }),
+    [entries, settings]
   );
 
   const availableMasters = useMemo(() => {
@@ -262,6 +276,7 @@ export function JournalView({
       masterIds: [],
       styleId: 'all',
       monumentQuery: '',
+      searchQuery: '',
       onlyFavorites: false,
       onlyNeedsReview: false,
       onlyUnsorted: false,
@@ -483,7 +498,7 @@ export function JournalView({
             <span
               className={`absolute top-2.5 left-2.5 w-7 h-7 rounded-lg flex items-center justify-center border shadow-sm ${
                 isSelected
-                  ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                  ? 'bg-[#D93232] border-[#D93232] text-white'
                   : 'bg-black/55 border-white/70 text-transparent'
               }`}
               aria-hidden="true"
@@ -493,7 +508,7 @@ export function JournalView({
           )}
 
           {!selectMode && isCompareA && (
-            <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-lg bg-[#FF4D4D] text-white text-xs font-bold flex items-center justify-center shadow-sm">
+            <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-lg bg-[#D93232] text-white text-xs font-bold flex items-center justify-center shadow-sm">
               А
             </span>
           )}
@@ -507,7 +522,7 @@ export function JournalView({
           {(entry.favorite || entry.needsReview) && (
             <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
               {entry.favorite && (
-                <span className="w-7 h-7 rounded-full bg-[#FF4D4D] text-white flex items-center justify-center shadow-sm">
+                <span className="w-7 h-7 rounded-full bg-[#D93232] text-white flex items-center justify-center shadow-sm">
                   <Heart size={13} fill="currentColor" />
                 </span>
               )}
@@ -590,7 +605,7 @@ export function JournalView({
                   aria-label={entry.favorite ? 'Убрать из избранного' : 'В избранное'}
                   className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors ${
                     entry.favorite
-                      ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                      ? 'bg-[#D93232] border-[#D93232] text-white'
                       : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -627,7 +642,7 @@ export function JournalView({
                   }
                   className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
                     isCompareA
-                      ? 'bg-[#FF4D4D] text-white'
+                      ? 'bg-[#D93232] text-white'
                       : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
                   }`}
                 >
@@ -736,7 +751,31 @@ export function JournalView({
             Журнал
           </h1>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(6);
+                setSearchOpen((prev) => {
+                  const next = !prev;
+                  if (!next && (filter.searchQuery ?? '').trim()) {
+                    onChangeFilter({ ...filter, searchQuery: '' });
+                  }
+                  return next;
+                });
+              }}
+              aria-label="Поиск по журналу"
+              aria-expanded={searchOpen}
+              data-testid="journal-search-toggle"
+              className={`min-w-[40px] min-h-[40px] rounded-xl inline-flex items-center justify-center transition-colors ${
+                searchOpen || (filter.searchQuery ?? '').trim()
+                  ? 'bg-[var(--text)] text-[var(--bg)]'
+                  : 'bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
+              }`}
+            >
+              <Search size={16} />
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -755,7 +794,7 @@ export function JournalView({
               <SlidersHorizontal size={14} />
               <span>Фильтры</span>
               {activeFilterCount > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#FF4D4D] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#D93232] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
                   {activeFilterCount}
                 </span>
               )}
@@ -774,6 +813,41 @@ export function JournalView({
             </button>
           </div>
         </div>
+
+        {/* Раскрываемая строка поиска по журналу */}
+        {(searchOpen || Boolean(filter.searchQuery?.trim())) && (
+          <div
+            className="flex items-center gap-2 p-1.5 rounded-xl bg-[var(--surface)] border border-[var(--divider-strong)]"
+            data-testid="journal-search-bar"
+          >
+            <Search size={15} className="ml-2 text-[var(--text-muted)] shrink-0" />
+            <input
+              type="search"
+              value={filter.searchQuery ?? ''}
+              onChange={(e) => onChangeFilter({ ...filter, searchQuery: e.target.value })}
+              placeholder="Поиск: мастер, почерк, заметка, тушь, дата…"
+              aria-label="Поиск по записям журнала"
+              autoFocus={searchOpen && !(filter.searchQuery ?? '')}
+              className="flex-1 min-w-0 min-h-[34px] bg-transparent text-xs sm:text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
+            {(filter.searchQuery ?? '').trim().length > 0 && (
+              <span className="text-[11px] font-semibold text-[var(--text-muted)] tabular-nums shrink-0">
+                {filtered.length}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onChangeFilter({ ...filter, searchQuery: '' });
+                setSearchOpen(false);
+              }}
+              aria-label="Очистить и закрыть поиск"
+              className="w-8 h-8 rounded-lg bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] shrink-0"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         {/* Полноширинный segmented control */}
         <div
@@ -887,7 +961,7 @@ export function JournalView({
               <button
                 type="button"
                 onClick={() => onChangeFilter({ ...filter, onlyUnsorted: false })}
-                className="min-h-[30px] px-2.5 rounded-lg bg-[#FF4D4D] text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                className="min-h-[30px] px-2.5 rounded-lg bg-[#D93232] text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               >
                 <span>Без метки</span>
                 <X size={12} />
@@ -947,6 +1021,50 @@ export function JournalView({
           )
         )}
       </div>
+
+      {/* Тихое напоминание о резервной копии .zip (+25 новых работ) */}
+      {backupReminder.show && !selectMode && onExportBackup && (
+        <div
+          className="px-3.5 py-2.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] flex flex-wrap items-center justify-between gap-2 text-xs"
+          data-testid="backup-reminder-banner"
+        >
+          <span className="text-[var(--text)] tabular-nums">
+            +{backupReminder.newWorksCount}{' '}
+            {pluralize(
+              backupReminder.newWorksCount,
+              'новая работа',
+              'новых работы',
+              'новых работ'
+            )}{' '}
+            с последнего бэкапа · Сохранить архив .zip
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={backupExportBusy}
+              onClick={() => void onExportBackup()}
+              className="min-h-[34px] px-3 rounded-xl bg-[#D93232] text-white font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {backupExportBusy ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Download size={13} />
+              )}
+              Создать .zip
+            </button>
+            {onDismissBackupReminder && (
+              <button
+                type="button"
+                disabled={backupExportBusy}
+                onClick={onDismissBackupReminder}
+                className="min-h-[34px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text-muted)] font-medium"
+              >
+                Позже
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Ненавязчивый баннер, если в дневнике найдены старые тестовые примеры */}
       {demoEntries.length > 0 && (
@@ -1335,7 +1453,7 @@ export function JournalView({
                     tradition: singleTradition,
                   })
                 }
-                className="min-h-[40px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold"
+                className="min-h-[40px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold"
               >
                 Коллаж
               </button>
@@ -1466,7 +1584,7 @@ export function JournalView({
           <button
             type="button"
             onClick={onOpenAdd}
-            className="min-h-[48px] px-6 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-2"
+            className="min-h-[48px] px-6 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center gap-2"
           >
             <Plus size={18} />
             Добавить первую работу
@@ -1522,7 +1640,7 @@ export function JournalView({
                         }}
                         className={`w-8 h-8 rounded-lg flex items-center justify-center ${
                           favNoteIds.includes(dailyNote.id)
-                            ? 'bg-[#FF4D4D] text-white'
+                            ? 'bg-[#D93232] text-white'
                             : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)]'
                         }`}
                       >
@@ -1652,7 +1770,7 @@ export function JournalView({
                             aria-pressed={isNoteFav}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center ${
                               isNoteFav
-                                ? 'bg-[#FF4D4D] text-white'
+                                ? 'bg-[#D93232] text-white'
                                 : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)]'
                             }`}
                           >
@@ -1752,7 +1870,7 @@ export function JournalView({
                         aria-pressed={isDayCompareA}
                         className={`shrink-0 min-h-[40px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 ${
                           isDayCompareA
-                            ? 'bg-[#FF4D4D] text-white'
+                            ? 'bg-[#D93232] text-white'
                             : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)]'
                         }`}
                       >
@@ -1981,7 +2099,7 @@ export function JournalView({
                     }
                     className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors ${
                       filter.traditions.length === 0
-                        ? 'bg-[#FF4D4D] text-white'
+                        ? 'bg-[#D93232] text-white'
                         : 'bg-[var(--surface)] text-[var(--text)]'
                     }`}
                   >
@@ -2053,7 +2171,7 @@ export function JournalView({
                     aria-pressed={Boolean(filter.onlyUnsorted)}
                     className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold ${
                       filter.onlyUnsorted
-                        ? 'bg-[#FF4D4D] text-white'
+                        ? 'bg-[#D93232] text-white'
                         : 'bg-[var(--surface)] text-[var(--text)]'
                     }`}
                   >
@@ -2165,7 +2283,7 @@ export function JournalView({
               <button
                 type="button"
                 onClick={() => setFilterSheetOpen(false)}
-                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold tabular-nums"
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold tabular-nums"
               >
                 Показать {filtered.length}{' '}
                 {pluralize(filtered.length, 'запись', 'записи', 'записей')}

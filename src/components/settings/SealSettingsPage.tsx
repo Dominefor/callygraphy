@@ -93,7 +93,7 @@ export function SealSettingsPage({ seal, onUpdateSeal }: SealSettingsPageProps) 
                   onUpdateSeal({ text: nameSuggestion.text });
                 }
               }}
-              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-[#D93232] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
               Применить{nameSuggestion.text ? ` · ${nameSuggestion.text}` : ''}
             </button>

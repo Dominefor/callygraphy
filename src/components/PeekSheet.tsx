@@ -180,7 +180,7 @@ export function PeekSheet({
                 aria-label={isStyleBookmarked ? 'Убрать стиль из закладок' : 'Добавить стиль в закладки'}
                 className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition-colors ${
                   isStyleBookmarked
-                    ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                    ? 'bg-[#D93232] border-[#D93232] text-white'
                     : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
                 }`}
               >
@@ -297,7 +297,7 @@ export function PeekSheet({
               onClose();
               onFilterByStyle(style.id, style.tradition);
             }}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+            className="w-full min-h-[46px] px-4 rounded-xl bg-[#D93232] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
           >
             Показать мои работы в этом стиле
             <ArrowRight size={16} />

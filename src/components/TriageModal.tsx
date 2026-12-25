@@ -157,7 +157,7 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
         <button
           type="button"
           onClick={onClose}
-          className="min-h-[48px] px-6 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold"
+          className="min-h-[48px] px-6 rounded-xl bg-[#D93232] text-white text-sm font-semibold"
         >
           Вернуться в журнал
         </button>
@@ -298,7 +298,7 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[46px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+            className="min-h-[46px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
           >
             <Check size={16} strokeWidth={2.5} />
             Готово

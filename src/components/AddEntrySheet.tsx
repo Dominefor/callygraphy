@@ -7,6 +7,7 @@ import {
   FileImage,
   FolderInput,
   Images,
+  LayoutGrid,
   RotateCw,
   Square,
   X,
@@ -73,6 +74,7 @@ interface AddEntrySheetProps {
   onClose: () => void;
   onCreated: (summary: AddEntryResultSummary) => void;
   onOpenJournalFeed: () => void;
+  onOpenExpressStudio?: () => void;
 }
 
 interface BulkDraftItem {
@@ -123,6 +125,7 @@ export function AddEntrySheet({
   onClose,
   onCreated,
   onOpenJournalFeed,
+  onOpenExpressStudio,
 }: AddEntrySheetProps) {
   const [mode, setMode] = useState<'menu' | 'single' | 'bulk' | 'done'>('menu');
   const [saving, setSaving] = useState(false);
@@ -906,14 +909,14 @@ export function AddEntrySheet({
             {/* Нативные <label htmlFor> к постоянным root <input className="sr-only"> — без .click() и display:none! */}
             <label
               htmlFor="yume-root-camera-input"
-              className="w-full min-h-[70px] p-4 rounded-2xl bg-[#FF4D4D] text-white flex items-center gap-4 text-left active:scale-[0.99] transition-transform cursor-pointer"
+              className="w-full min-h-[70px] p-4 rounded-2xl bg-[#D93232] text-white flex items-center gap-4 text-left active:scale-[0.99] transition-transform cursor-pointer"
             >
               <span className="w-11 h-11 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
                 <Camera size={22} />
               </span>
               <span className="block">
                 <span className="block text-base font-semibold">Сфотографировать занятие</span>
-                <span className="block text-xs text-white/90 mt-0.5">
+                <span className="block text-xs text-white/95 mt-0.5">
                   Сжатие и быстрое сохранение в 1 тап
                 </span>
               </span>
@@ -948,6 +951,28 @@ export function AddEntrySheet({
                 </span>
               </span>
             </label>
+
+            {onOpenExpressStudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenExpressStudio();
+                }}
+                data-testid="menu-express-collage-btn"
+                className="w-full min-h-[70px] p-4 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors"
+              >
+                <span className="w-11 h-11 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                  <LayoutGrid size={22} className="text-[var(--yume-red-text)]" />
+                </span>
+                <span className="block">
+                  <span className="block text-base font-semibold">Экспресс-коллаж / видео</span>
+                  <span className="block text-xs text-[var(--text-muted)] mt-0.5">
+                    Сфоткать несколько работ → собрать и сохранить коллаж или анимацию без добавления в дневник
+                  </span>
+                </span>
+              </button>
+            )}
 
             <label
               htmlFor="yume-root-files-any-input"
@@ -1157,7 +1182,7 @@ export function AddEntrySheet({
                 type="button"
                 onClick={() => void saveSingleEntry()}
                 disabled={saving}
-                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] disabled:opacity-60 text-white text-base font-semibold"
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#D93232] disabled:opacity-60 text-white text-base font-semibold"
               >
                 {saving ? 'Сохраняю...' : 'Сохранить запись'}
               </button>
@@ -1378,7 +1403,7 @@ export function AddEntrySheet({
                     </div>
                     <span
                       className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
-                        it.selected ? 'bg-[#FF4D4D] text-white' : 'bg-[var(--surface-2)] text-transparent'
+                        it.selected ? 'bg-[#D93232] text-white' : 'bg-[var(--surface-2)] text-transparent'
                       }`}
                     >
                       <Check size={14} strokeWidth={3} />
@@ -1401,7 +1426,7 @@ export function AddEntrySheet({
                 type="button"
                 onClick={() => void saveBulkEntries()}
                 disabled={saving}
-                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] disabled:opacity-60 text-white text-base font-semibold"
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#D93232] disabled:opacity-60 text-white text-base font-semibold"
               >
                 {saving
                   ? 'Импортирую...'
@@ -1444,7 +1469,7 @@ export function AddEntrySheet({
                   onOpenJournalFeed();
                   onClose();
                 }}
-                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#FF4D4D] text-white text-base font-semibold"
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-[#D93232] text-white text-base font-semibold"
               >
                 Открыть в Журнале
               </button>

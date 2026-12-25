@@ -53,7 +53,7 @@ export function StrokeAtlasBasics() {
               onClick={() => setActiveTab(t.id)}
               className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border transition-colors ${
                 active
-                  ? 'bg-[#FF4D4D] text-white border-[#FF4D4D]'
+                  ? 'bg-[#D93232] text-white border-[#D93232]'
                   : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--divider)] hover:text-[var(--text)]'
               }`}
             >
