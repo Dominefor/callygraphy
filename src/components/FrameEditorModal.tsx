@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -11,10 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { useBackStackEntry } from '../hooks/useBackStack';
-import { triggerHaptic } from '../utils/haptics';
 import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 import { buildImageCssFilter } from '../services/mediaUrlCache';
 import type { MediaRecord, PhotoEditState, Point2D } from '../types/models';
+import { getMedia } from '../utils/db';
+import { triggerHaptic } from '../utils/haptics';
 import {
   canvasToJpegBlob,
   computeTiltCoverScale,
@@ -54,9 +55,11 @@ const DEFAULT_QUAD: [Point2D, Point2D, Point2D, Point2D] = [
 ];
 
 /**
- * Редактор кадра: поворот ±90°, тонкий наклон -15°…+15° с авто-зумом без чёрных углов,
- * кадрирование, выравнивание перспективы, 3 режима «Оригинал | Авто-бумага | Чистая тушь»,
- * удержание «До / После» и строгий try/catch/finally без вечной «Обработки...».
+ * Редактор кадра:
+ * - При каждом открытии монтируется заново и читает свежие байты прямо из IndexedDB (не из ObjectURL-кэша).
+ * - Шаговый статус: «Чтение…» → «Подготовка…» → «Сохранение…» + таймаут 6с и кнопка «Закрыть» всегда кликабельна.
+ * - Левый первый инструмент в панели — «Поворот», со сбросом scrollLeft = 0 при монтировании.
+ * - Неразрушающие режимы бумаги: «Оригинал | Авто-бумага | Чистая тушь».
  */
 export function FrameEditorModal({
   media,
@@ -64,6 +67,7 @@ export function FrameEditorModal({
   onSave,
   onClose,
 }: FrameEditorModalProps) {
+  const [freshMedia, setFreshMedia] = useState<MediaRecord | null>(null);
   const [editState, setEditState] = useState<PhotoEditState>(() => ({
     ...DEFAULT_EDIT_STATE,
     ...media.meta.editState,
@@ -75,40 +79,80 @@ export function FrameEditorModal({
   );
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(true);
+  const [stageStatus, setStageStatus] = useState<'reading' | 'preparing' | 'saving' | 'ready'>(
+    'reading'
+  );
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewRetry, setPreviewRetry] = useState(0);
   const [previewDims, setPreviewDims] = useState<{ w: number; h: number }>({ w: 4, h: 5 });
   const [comparingOriginal, setComparingOriginal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const latestPreviewRef = useRef<string | null>(null);
+  latestPreviewRef.current = previewUrl;
 
   useBackStackEntry(true, onClose);
-  const edgeSwipe = useEdgeSwipeBack({
+  useEdgeSwipeBack({
     enabled: mode !== 'perspective' && !saving,
     onBack: onClose,
+    panelRef,
   });
+
+  // Always guarantee «Поворот» is scrolled to the leftmost position on open
+  useLayoutEffect(() => {
+    if (toolbarRef.current) {
+      toolbarRef.current.scrollLeft = 0;
+    }
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, saving]);
+  }, [onClose]);
 
-  const hasOriginal = Boolean(media.originalFullBuffer || media.originalFullBlob);
-  const geomAlreadyBaked = !hasOriginal && Boolean(media.meta.geometryBaked);
+  useEffect(() => {
+    return () => {
+      const u = latestPreviewRef.current;
+      if (u) {
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(u);
+          } catch {
+            // Ignore
+          }
+        }, 1500);
+      }
+    };
+  }, []);
 
-  const sourceBlob = useMemo(() => {
-    const raw =
-      media.originalFullBuffer ??
-      media.originalFullBlob ??
-      media.fullBuffer ??
-      media.fullBlob;
-    return mediaFieldToBlob(raw, media.meta.mimeType || 'image/jpeg') ?? null;
-  }, [media]);
+  // Load fresh bytes straight from IndexedDB on mount / retry (never trust stale ObjectURL)
+  useEffect(() => {
+    let cancelled = false;
+    setStageStatus('reading');
+    setPreviewError(null);
+
+    getMedia(media.id)
+      .then((rec) => {
+        if (cancelled) return;
+        const target = rec ?? media;
+        setFreshMedia(target);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFreshMedia(media);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [media, previewRetry]);
 
   const activeTilt = editState.tiltDeg ?? 0;
   const tiltCoverScale = computeTiltCoverScale(previewDims.w, previewDims.h, activeTilt);
@@ -116,13 +160,25 @@ export function FrameEditorModal({
   const currentToneMode = getToneMode(editState);
 
   const loadPreview = useCallback(async () => {
+    if (!freshMedia) return;
+
+    const raw =
+      freshMedia.originalFullBuffer ??
+      freshMedia.originalFullBlob ??
+      freshMedia.fullBuffer ??
+      freshMedia.fullBlob;
+    const sourceBlob = mediaFieldToBlob(raw, freshMedia.meta.mimeType || 'image/jpeg') ?? null;
+
     if (!sourceBlob || sourceBlob.size <= 0) {
       setPreviewError('Error: Отсутствуют данные изображения в IndexedDB');
-      setPreviewLoading(false);
+      setStageStatus('ready');
       return;
     }
 
-    setPreviewLoading(true);
+    const hasOriginal = Boolean(freshMedia.originalFullBuffer || freshMedia.originalFullBlob);
+    const geomAlreadyBaked = !hasOriginal && Boolean(freshMedia.meta.geometryBaked);
+
+    setStageStatus('preparing');
     setPreviewError(null);
 
     const previewEdit: PhotoEditState =
@@ -152,15 +208,15 @@ export function FrameEditorModal({
         }
         return url;
       });
+      setStageStatus('ready');
     } catch (err) {
       setPreviewError(formatErr(err));
+      setStageStatus('ready');
     } finally {
       releaseCanvas(canvas);
-      setPreviewLoading(false);
     }
   }, [
-    sourceBlob,
-    geomAlreadyBaked,
+    freshMedia,
     editState.rotate,
     editState.crop,
     editState.perspective,
@@ -168,30 +224,9 @@ export function FrameEditorModal({
   ]);
 
   useEffect(() => {
-    let active = true;
-    if (!active) return;
+    if (!freshMedia) return;
     void loadPreview();
-    return () => {
-      active = false;
-    };
-  }, [loadPreview, previewRetry]);
-
-  const latestPreviewRef = useRef<string | null>(null);
-  latestPreviewRef.current = previewUrl;
-  useEffect(() => {
-    return () => {
-      const u = latestPreviewRef.current;
-      if (u) {
-        setTimeout(() => {
-          try {
-            URL.revokeObjectURL(u);
-          } catch {
-            // Ignore
-          }
-        }, 1500);
-      }
-    };
-  }, []);
+  }, [freshMedia, loadPreview]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (draggingIdx === null || !stageRef.current) return;
@@ -244,6 +279,7 @@ export function FrameEditorModal({
   const handleSave = async () => {
     if (saving) return;
     setSaving(true);
+    setStageStatus('saving');
     setSaveError(null);
     try {
       const finalState: PhotoEditState =
@@ -253,35 +289,49 @@ export function FrameEditorModal({
       onClose();
     } catch (err) {
       setSaveError(formatErr(err));
+      setStageStatus('ready');
     } finally {
       setSaving(false);
     }
   };
 
+  const statusText =
+    stageStatus === 'reading'
+      ? 'Чтение…'
+      : stageStatus === 'preparing'
+        ? 'Подготовка…'
+        : stageStatus === 'saving'
+          ? 'Сохранение…'
+          : null;
+
   return (
     <div
+      ref={panelRef}
       className="fixed inset-0 z-[60] bg-[#110E0F] text-[#F4EFEF] flex flex-col pt-safe pb-nav-safe shadow-2xl"
-      style={edgeSwipe.dragStyle}
       role="dialog"
       aria-modal="true"
       aria-label="Редактор кадра"
-      onTouchStart={edgeSwipe.handlers.onTouchStart}
-      onTouchMove={edgeSwipe.handlers.onTouchMove}
-      onTouchEnd={edgeSwipe.handlers.onTouchEnd}
-      onTouchCancel={edgeSwipe.handlers.onTouchCancel}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 shrink-0">
+      <div
+        data-swipe-back-header="true"
+        className="flex items-center justify-between px-4 py-3 border-b border-white/10 shrink-0"
+      >
         <button
           type="button"
           onClick={onClose}
-          disabled={saving}
-          className="min-w-[44px] min-h-[44px] rounded-xl bg-white/10 flex items-center justify-center disabled:opacity-50"
+          className="min-w-[44px] min-h-[44px] px-3 rounded-xl bg-white/10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold"
           aria-label="Закрыть редактор"
         >
-          <X size={20} />
+          <X size={18} />
+          <span className="hidden sm:inline">Закрыть</span>
         </button>
-        <div className="text-sm font-semibold">Редактор кадра</div>
+        <div className="text-center min-w-0">
+          <div className="text-sm font-semibold">Редактор кадра</div>
+          {statusText && (
+            <div className="text-[11px] text-white/65 tabular-nums">{statusText}</div>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => void handleSave()}
@@ -289,7 +339,7 @@ export function FrameEditorModal({
           className="min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
         >
           <Check size={16} />
-          {saving ? 'Сохраняю...' : 'Готово'}
+          {saving ? 'Сохранение…' : 'Готово'}
         </button>
       </div>
 
@@ -346,8 +396,9 @@ export function FrameEditorModal({
               draggable={false}
             />
           ) : (
-            <div className="w-64 h-64 rounded-xl bg-white/5 flex items-center justify-center text-sm text-white/60">
-              {previewLoading ? 'Обработка...' : 'Нет данных'}
+            <div className="w-64 h-64 rounded-xl bg-white/5 flex flex-col items-center justify-center gap-2 text-sm text-white/70">
+              <span>{statusText ?? 'Нет данных'}</span>
+              <span className="text-[11px] text-white/45">Чтение → Подготовка → Готово</span>
             </div>
           )}
 
@@ -391,6 +442,7 @@ export function FrameEditorModal({
         {previewUrl && !previewError && (
           <button
             type="button"
+            data-no-swipe-back="true"
             onPointerDown={() => setComparingOriginal(true)}
             onPointerUp={() => setComparingOriginal(false)}
             onPointerLeave={() => setComparingOriginal(false)}
@@ -405,7 +457,58 @@ export function FrameEditorModal({
 
       {/* Controls */}
       <div className="px-4 py-4 bg-[#1B1718] border-t border-white/10 space-y-3.5 shrink-0">
-        {/* 3-mode tone switcher */}
+        {/* Geometry actions — «Поворот» is ALWAYS the leftmost first tab */}
+        <div
+          ref={toolbarRef}
+          data-hscroll="true"
+          className="flex items-center justify-start sm:justify-center gap-2 overflow-x-auto no-scrollbar"
+        >
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleRotate}
+            aria-pressed={mode === 'adjust'}
+            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
+              mode === 'adjust' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+            }`}
+          >
+            <RotateCw size={15} />
+            Поворот ({editState.rotate}°)
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => setMode(mode === 'perspective' ? 'adjust' : 'perspective')}
+            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
+              mode === 'perspective' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+            }`}
+          >
+            <Move size={15} />
+            Перспектива
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => setMode(mode === 'crop' ? 'adjust' : 'crop')}
+            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 shrink-0 ${
+              mode === 'crop' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
+            }`}
+          >
+            <Crop size={15} />
+            Кадр
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleReset}
+            className="min-h-[42px] px-3.5 rounded-xl bg-white/5 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap text-white/80 disabled:opacity-50 shrink-0"
+          >
+            <RotateCcw size={14} />
+            Сброс
+          </button>
+        </div>
+
+        {/* 3-mode non-destructive paper tone switcher */}
         <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/8 max-w-md mx-auto">
           {(
             [
@@ -441,50 +544,6 @@ export function FrameEditorModal({
               </button>
             );
           })}
-        </div>
-
-        {/* Geometry actions */}
-        <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleRotate}
-            className="min-h-[42px] px-3.5 rounded-xl bg-white/10 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-          >
-            <RotateCw size={15} />
-            Поворот ({editState.rotate}°)
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => setMode(mode === 'perspective' ? 'adjust' : 'perspective')}
-            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
-              mode === 'perspective' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
-            }`}
-          >
-            <Move size={15} />
-            Перспектива
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => setMode(mode === 'crop' ? 'adjust' : 'crop')}
-            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
-              mode === 'crop' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
-            }`}
-          >
-            <Crop size={15} />
-            Кадр
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleReset}
-            className="min-h-[42px] px-3.5 rounded-xl bg-white/5 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap text-white/80 disabled:opacity-50"
-          >
-            <RotateCcw size={14} />
-            Сброс
-          </button>
         </div>
 
         {mode === 'perspective' && (
@@ -575,4 +634,3 @@ export function FrameEditorModal({
     </div>
   );
 }
-

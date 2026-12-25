@@ -6,6 +6,7 @@ import { SEAL_PASTE_COLORS } from './sealNames';
 export type SettingsSubpageId =
   | 'seal'
   | 'appearance'
+  | 'kindNotes'
   | 'library'
   | 'packs'
   | 'storage'
@@ -15,6 +16,7 @@ export type SettingsSubpageId =
 export const SETTINGS_SUBPAGE_TITLES: Record<SettingsSubpageId, string> = {
   seal: 'Личная печать',
   appearance: 'Тема и традиции',
+  kindNotes: 'Записки поддержки',
   library: 'Мои памятники и материалы',
   packs: 'Офлайн-знаки и пакеты черт',
   storage: 'Хранилище и резервные копии',
@@ -109,4 +111,16 @@ export function toggleTraditionSelection(current: Tradition[], target: Tradition
   }
   const next = [...current, target];
   return TRADITIONS_ORDER.filter((t) => next.includes(t));
+}
+
+export function formatKindNotesSubtitle(settings: AppSettings): string {
+  const mode = settings.kindNotesMode ?? 'all';
+  const modeLabel =
+    mode === 'all'
+      ? 'Все показы'
+      : mode === 'afterUploadOnly'
+        ? 'После загрузки'
+        : 'Выключены';
+  const favCount = settings.kindNotesFavorites?.length ?? 0;
+  return favCount > 0 ? `${modeLabel} · любимых: ${favCount}` : `${modeLabel} · 100 листков`;
 }

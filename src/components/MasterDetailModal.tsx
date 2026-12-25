@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
@@ -113,9 +113,11 @@ export function MasterDetailModal({
 
   const comparisons = master.comparisons ?? [];
 
-  const swipeBack = useEdgeSwipeBack({
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEdgeSwipeBack({
     enabled: !lightboxAsset && !uploading,
     onBack: onClose,
+    panelRef,
   });
   useBackStackEntry(!lightboxAsset, onClose);
 
@@ -203,13 +205,13 @@ export function MasterDetailModal({
       />
 
       <div
-        {...swipeBack.handlers}
-        style={swipeBack.dragStyle}
+        ref={panelRef}
         className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] overflow-hidden sheet-enter"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Шапка альбома с фирменной полосой направления (без смешения цветов!) */}
         <div
+          data-swipe-back-header="true"
           className="px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--divider)] shrink-0"
           style={{ backgroundColor: 'var(--bg)' }}
         >

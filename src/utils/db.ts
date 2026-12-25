@@ -24,6 +24,12 @@ import {
   type ClassifiedStorageSummary,
   computeMediaIdsToDeleteForEntries,
 } from './storageDiagnostics';
+import {
+  loadStudioDrafts,
+  normalizeStudioDrafts,
+  saveStudioDrafts,
+  type StudioDrafts,
+} from './studioDrafts';
 
 const DB_NAME = 'yume-calligraphy-db';
 const DB_VERSION = 4;
@@ -1103,8 +1109,71 @@ export async function performSelectiveStorageCleanup(
   };
 }
 
+export interface BackupManifest {
+  app: string;
+  version: number;
+  exportedAt: string;
+  entries: JournalEntry[];
+  customMasters: MasterProfile[];
+  settings: AppSettings;
+  mediaMeta: Array<{ id: string; meta: MediaRecord['meta'] }>;
+  bookmarks?: AppSettings['bookmarks'];
+  kindNotesFavorites?: string[];
+  kindNotesMode?: AppSettings['kindNotesMode'];
+  studioDrafts?: StudioDrafts;
+  masterPortraitMediaIds?: string[];
+}
+
 /**
- * Экспорт полной резервной копии (JSON + все fullBlob/thumbBlob + метаданные) в .zip
+ * Нормализация настроек при восстановлении резервной копии (поддерживает старые и новые .zip).
+ */
+export function mergeImportedSettings(
+  current: AppSettings,
+  parsed: Partial<BackupManifest>,
+  mode: 'merge' | 'replace'
+): AppSettings {
+  const incomingSettings = parsed.settings;
+  const incomingBookmarks = parsed.bookmarks ?? incomingSettings?.bookmarks;
+  const incomingFavNotes = parsed.kindNotesFavorites ?? incomingSettings?.kindNotesFavorites;
+  const incomingNotesMode = parsed.kindNotesMode ?? incomingSettings?.kindNotesMode;
+
+  if (mode === 'replace' && incomingSettings) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...incomingSettings,
+      seal: { ...DEFAULT_SETTINGS.seal, ...(incomingSettings.seal ?? {}) },
+      bookmarks: incomingBookmarks ?? { masters: [], works: [], styles: [] },
+      kindNotesFavorites: incomingFavNotes ?? [],
+      kindNotesMode: incomingNotesMode ?? 'all',
+      onboardingDone: true,
+    };
+  }
+
+  // Merge mode: combine bookmarks and favorite kind notes without overwriting user theme/seal
+  const curBm = current.bookmarks ?? { masters: [], works: [], styles: [] };
+  const mergedBookmarks = incomingBookmarks
+    ? {
+        masters: Array.from(new Set([...curBm.masters, ...(incomingBookmarks.masters ?? [])])),
+        works: Array.from(new Set([...curBm.works, ...(incomingBookmarks.works ?? [])])),
+        styles: Array.from(new Set([...curBm.styles, ...(incomingBookmarks.styles ?? [])])),
+      }
+    : curBm;
+
+  const mergedFavNotes = incomingFavNotes
+    ? Array.from(new Set([...(current.kindNotesFavorites ?? []), ...incomingFavNotes]))
+    : current.kindNotesFavorites ?? [];
+
+  return {
+    ...current,
+    bookmarks: mergedBookmarks,
+    kindNotesFavorites: mergedFavNotes,
+    ...(incomingNotesMode && !current.kindNotesMode ? { kindNotesMode: incomingNotesMode } : {}),
+  };
+}
+
+/**
+ * Экспорт полной резервной копии (JSON + все media ArrayBuffer + закладки + любимые записки
+ * + черновики студии + портреты/образцы мастеров) в .zip
  */
 export async function exportBackupZip(): Promise<{ blob: Blob; filename: string }> {
   const [entries, media, customMasters, settings] = await Promise.all([
@@ -1114,10 +1183,16 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
     loadSettings(),
   ]);
 
+  const masterPortraitMediaIds = customMasters
+    .map((m) => m.referencePhotoId)
+    .filter((id): id is string => Boolean(id));
+
+  const studioDrafts = loadStudioDrafts(settings.seal.enabledByDefault);
+
   const zip = new JSZip();
-  const manifest = {
+  const manifest: BackupManifest = {
     app: 'yume-calligraphy-diary',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     entries,
     customMasters,
@@ -1126,6 +1201,11 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
       id: m.id,
       meta: m.meta,
     })),
+    bookmarks: settings.bookmarks ?? { masters: [], works: [], styles: [] },
+    kindNotesFavorites: settings.kindNotesFavorites ?? [],
+    kindNotesMode: settings.kindNotesMode ?? 'all',
+    studioDrafts,
+    masterPortraitMediaIds,
   };
 
   zip.file('data.json', JSON.stringify(manifest, null, 2));
@@ -1157,6 +1237,7 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
 
 /**
  * Импорт резервной копии .zip (режим слияния или полной замены).
+ * Полностью обратно совместим со старыми архивами version 1.
  */
 export async function importBackupZip(
   file: File,
@@ -1168,19 +1249,14 @@ export async function importBackupZip(
     throw new Error('В архиве не найден файл data.json');
   }
   const text = await dataFile.async('string');
-  const parsed = JSON.parse(text) as {
-    app?: string;
-    entries?: JournalEntry[];
-    customMasters?: MasterProfile[];
-    settings?: AppSettings;
-    mediaMeta?: Array<{ id: string; meta: MediaRecord['meta'] }>;
-  };
+  const parsed = JSON.parse(text) as Partial<BackupManifest>;
 
   if (!parsed || !Array.isArray(parsed.entries)) {
     throw new Error('Некорректный формат резервной копии');
   }
 
   const db = await getDB();
+  const currentSettings = await loadSettings();
   if (mode === 'replace') {
     const clearTx = db.transaction(['entries', 'media', 'masters'], 'readwrite');
     await Promise.all([
@@ -1222,11 +1298,16 @@ export async function importBackupZip(
     mastersImported++;
   }
 
-  if (parsed.settings && mode === 'replace') {
-    await db.put('settings', {
-      id: 'app',
-      data: { ...DEFAULT_SETTINGS, ...parsed.settings, onboardingDone: true },
-    });
+  const nextSettings = mergeImportedSettings(currentSettings, parsed, mode);
+  await db.put('settings', {
+    id: 'app',
+    data: nextSettings,
+  });
+
+  if (parsed.studioDrafts && (mode === 'replace' || typeof window !== 'undefined')) {
+    saveStudioDrafts(
+      normalizeStudioDrafts(parsed.studioDrafts, nextSettings.seal.enabledByDefault)
+    );
   }
 
   return {

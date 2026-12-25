@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import {
   BookMarked,
   ChevronRight,
+  Feather,
   HardDrive,
   Info,
   Package,
@@ -18,6 +19,7 @@ interface SettingsHubProps {
   seal: AppSettings['seal'];
   sealSubtitle: string;
   appearanceSubtitle: string;
+  kindNotesSubtitle: string;
   librarySubtitle: string;
   packsSubtitle: string;
   storageSubtitle: string;
@@ -83,6 +85,7 @@ export function SettingsHub({
   seal,
   sealSubtitle,
   appearanceSubtitle,
+  kindNotesSubtitle,
   librarySubtitle,
   packsSubtitle,
   storageSubtitle,
@@ -111,6 +114,13 @@ export function SettingsHub({
           title="Тема и традиции"
           subtitle={appearanceSubtitle}
           onClick={() => onOpenSubpage('appearance')}
+        />
+        <HubRow
+          icon={<Feather size={18} />}
+          iconBgClass="bg-[#FAF4E8] dark:bg-[#2E251B] text-[#8A6D46] dark:text-[#E5C9A3]"
+          title="Записки поддержки"
+          subtitle={kindNotesSubtitle}
+          onClick={() => onOpenSubpage('kindNotes')}
         />
       </HubGroup>
 

@@ -81,6 +81,7 @@ export interface MediaRecord {
     mimeType: string;
     rev?: number;
     geometryBaked?: boolean;
+    sourceSignature?: string;
   };
 }
 
@@ -231,6 +232,9 @@ export interface AppSettings {
     works: string[];
     styles: string[];
   };
+  kindNotesMode?: 'all' | 'afterUploadOnly' | 'off';
+  kindNotesFavorites?: string[];
+  kindNotesBags?: Record<string, string[]>;
 }
 
 export interface StudioCompareTarget {

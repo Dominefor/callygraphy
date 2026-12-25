@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Plus, X } from 'lucide-react';
+import { ArrowLeftRight, Heart, Image as ImageIcon, Plus, X } from 'lucide-react';
 import { INITIAL_STYLES, TRADITION_META } from './data/catalog';
 import type {
   AppSettings,
@@ -49,6 +49,13 @@ import { JournalView } from './components/JournalView';
 import { StudioView } from './components/StudioView';
 import { ReferenceView } from './components/ReferenceView';
 import { SettingsView } from './components/SettingsView';
+import type { KindNoteItem } from './data/kindNotes';
+import {
+  drawKindNoteFromBag,
+  shouldShowKindNote,
+  toggleFavoriteKindNoteId,
+} from './services/kindNotesService';
+import { KindNotePostcardModal } from './components/KindNotePostcardModal';
 import {
   AddEntrySheet,
   type AddEntryResultSummary,
@@ -92,6 +99,40 @@ export default function App() {
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [peekTarget, setPeekTarget] = useState<PeekTarget | null>(null);
   const [compareCandidate, setCompareCandidate] = useState<StudioCompareTarget | null>(null);
+  const [activeNoteToast, setActiveNoteToast] = useState<KindNoteItem | null>(null);
+  const [postcardNote, setPostcardNote] = useState<KindNoteItem | null>(null);
+  const noteToastTimerRef = useRef<number | null>(null);
+
+  const showKindNoteToast = useCallback(
+    (category: 'afterUpload' | 'gentle') => {
+      if (!shouldShowKindNote(settings, 'afterUpload')) return;
+      const { note, nextBags } = drawKindNoteFromBag(
+        category,
+        settings.kindNotesBags ?? {}
+      );
+      setActiveNoteToast(note);
+      if (noteToastTimerRef.current) {
+        window.clearTimeout(noteToastTimerRef.current);
+      }
+      noteToastTimerRef.current = window.setTimeout(() => {
+        setActiveNoteToast(null);
+      }, 5500);
+      const nextSettings: AppSettings = { ...settings, kindNotesBags: nextBags };
+      setSettings(nextSettings);
+      void saveSettings(nextSettings);
+    },
+    [settings]
+  );
+
+  const handleToggleFavoriteNote = useCallback(
+    (noteId: string) => {
+      const nextFavs = toggleFavoriteKindNoteId(settings.kindNotesFavorites ?? [], noteId);
+      const nextSettings: AppSettings = { ...settings, kindNotesFavorites: nextFavs };
+      setSettings(nextSettings);
+      void saveSettings(nextSettings);
+    },
+    [settings]
+  );
 
   const autostart = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -441,6 +482,10 @@ export default function App() {
       message: `Сохранено ${summary.entries.length} ${countWord}${datesText ? ` (даты: ${datesText})` : ''}${cancelSuffix}${errorSuffix}.`,
       showAllButton: true,
     });
+    // Exactly 1 warm kind note per single upload OR per bulk import batch
+    if (summary.entries.length > 0) {
+      showKindNoteToast('afterUpload');
+    }
   };
 
   const handleDeleteEntries = async (entryIds: string[]) => {
@@ -683,6 +728,9 @@ export default function App() {
             onEntryUpdated={(next) =>
               setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
             }
+            settings={settings}
+            onToggleFavoriteNote={handleToggleFavoriteNote}
+            onOpenPostcard={setPostcardNote}
           />
         )}
 
@@ -724,6 +772,8 @@ export default function App() {
             onOpenInstallGuide={() => setInstallGuideOpen(true)}
             onDataImported={refreshAll}
             onShowAllEntries={handleShowAllEntries}
+            onToggleFavoriteNote={handleToggleFavoriteNote}
+            onOpenPostcard={setPostcardNote}
           />
         )}
       </main>
@@ -813,6 +863,72 @@ export default function App() {
           onSelectForCompare={handleSelectForCompare}
           onCompareWithReference={handleCompareWithReference}
           onComparePair={(id, photoId) => handleSelectForCompare({ entryId: id, photoId })}
+          onMarkedNeedsReview={() => showKindNoteToast('gentle')}
+        />
+      )}
+
+      {activeNoteToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="kind-note-toast"
+          className="fixed bottom-[calc(5.2rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[65] p-3.5 rounded-2xl bg-[#FCF8F1] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.14] shadow-xl flex items-start gap-2.5 animate-fade"
+        >
+          <p className="flex-1 text-xs sm:text-[13px] leading-relaxed text-[#1D1816] dark:text-[#F4EFEF]">
+            «{activeNoteToast.text}»
+          </p>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleToggleFavoriteNote(activeNoteToast.id)}
+              aria-label="Сохранить записку в любимые"
+              aria-pressed={(settings.kindNotesFavorites ?? []).includes(activeNoteToast.id)}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                (settings.kindNotesFavorites ?? []).includes(activeNoteToast.id)
+                  ? 'bg-[#FF4D4D] text-white'
+                  : 'bg-black/[0.05] dark:bg-white/10 text-[#6D625E] dark:text-[#E5DACB]'
+              }`}
+            >
+              <Heart
+                size={14}
+                fill={
+                  (settings.kindNotesFavorites ?? []).includes(activeNoteToast.id)
+                    ? 'currentColor'
+                    : 'none'
+                }
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPostcardNote(activeNoteToast);
+                setActiveNoteToast(null);
+              }}
+              aria-label="Открытка"
+              className="w-8 h-8 rounded-lg bg-black/[0.05] dark:bg-white/10 text-[#1D1816] dark:text-[#F4EFEF] flex items-center justify-center"
+            >
+              <ImageIcon size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveNoteToast(null)}
+              aria-label="Закрыть записку"
+              className="w-8 h-8 rounded-lg bg-black/[0.05] dark:bg-white/10 text-[#6D625E] dark:text-[#E5DACB] flex items-center justify-center"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {postcardNote && (
+        <KindNotePostcardModal
+          note={postcardNote}
+          seal={settings.seal}
+          isFavorite={(settings.kindNotesFavorites ?? []).includes(postcardNote.id)}
+          onToggleFavorite={handleToggleFavoriteNote}
+          latestEntry={selectedEntry ?? entries[0] ?? null}
+          onClose={() => setPostcardNote(null)}
         />
       )}
 

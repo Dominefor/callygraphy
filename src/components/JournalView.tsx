@@ -6,8 +6,10 @@ import {
   Film,
   Flag,
   Heart,
+  Image as ImageIcon,
   LayoutGrid,
   ListChecks,
+  Maximize2,
   Plus,
   Search,
   Trash2,
@@ -37,12 +39,22 @@ import {
 } from '../utils/analytics';
 import { isDemoEntry } from '../utils/demoDetector';
 import {
+  computeCommemorativeSeals,
   computeEvolutionTriplet,
   findOnThisPeriodEntry,
 } from '../utils/progressInsights';
+import type { AppSettings } from '../types/models';
+import type { KindNoteItem } from '../data/kindNotes';
+import {
+  getDailyKindNote,
+  getFeedKindNote,
+  shouldShowKindNote,
+} from '../services/kindNotesService';
 import { triggerHaptic } from '../utils/haptics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { YumePatternStrip } from './brand/YumePatternStrip';
+import { CommemorativeSealsShelf } from './CommemorativeSealsShelf';
+import { ExhibitionModal } from './ExhibitionModal';
 import { MediaThumb } from './MediaThumb';
 import { TriageModal } from './TriageModal';
 import { YearHeatmap } from './YearHeatmap';
@@ -63,6 +75,9 @@ interface JournalViewProps {
   onDeleteEntries: (entryIds: string[]) => Promise<void>;
   onDeleteDemoEntries: () => Promise<void>;
   onEntryUpdated?: (next: JournalEntry) => void;
+  settings?: AppSettings;
+  onToggleFavoriteNote?: (noteId: string) => void;
+  onOpenPostcard?: (note: KindNoteItem) => void;
 }
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -83,6 +98,9 @@ export function JournalView({
   onDeleteEntries,
   onDeleteDemoEntries,
   onEntryUpdated,
+  settings,
+  onToggleFavoriteNote,
+  onOpenPostcard,
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
@@ -97,6 +115,14 @@ export function JournalView({
   const [confirmDeleteDemo, setConfirmDeleteDemo] = useState(false);
   const [deletingDemo, setDeletingDemo] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
+  const [exhibitionOpen, setExhibitionOpen] = useState(false);
+  const [dailyNoteOpen, setDailyNoteOpen] = useState(false);
+  const [feedNoteOffset, setFeedNoteOffset] = useState(0);
+
+  const showAmbientNotes = settings ? shouldShowKindNote(settings, 'ambient') : true;
+  const favNoteIds = settings?.kindNotesFavorites ?? [];
+  const dailyNote = useMemo(() => getDailyKindNote(), []);
+  const commemorativeSeals = useMemo(() => computeCommemorativeSeals(entries), [entries]);
 
   useEffect(() => {
     if (forceFeedNonce > 0) {
@@ -671,6 +697,20 @@ export function JournalView({
             К разбору
           </button>
 
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(8);
+                setExhibitionOpen(true);
+              }}
+              className="min-h-[40px] px-3 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Maximize2 size={14} />
+              Выставка
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
@@ -685,6 +725,10 @@ export function JournalView({
           </button>
         </div>
       </div>
+
+      {entries.length > 0 && !selectMode && (
+        <CommemorativeSealsShelf seals={commemorativeSeals} />
+      )}
 
       {/* Multi-select action bar */}
       {selectMode && viewMode !== 'calendar' && (
@@ -1254,6 +1298,65 @@ export function JournalView({
         </div>
       ) : viewMode === 'calendar' ? (
         <div className="space-y-6">
+          {showAmbientNotes && (
+            <section className="rounded-2xl bg-[#FBF8F3] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.08] p-3.5">
+              <button
+                type="button"
+                aria-expanded={dailyNoteOpen}
+                onClick={() => setDailyNoteOpen((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 text-left"
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#8E7B6A] dark:text-[#BBA794]">
+                  Записка дня
+                </span>
+                <span className="text-xs text-[var(--text-muted)]">
+                  {dailyNoteOpen ? 'Свернуть' : 'Открыть'}
+                </span>
+              </button>
+              {dailyNoteOpen && (
+                <div className="mt-2.5 pt-2.5 border-t border-[#E5DACB]/70 dark:border-white/[0.08] flex items-start justify-between gap-3">
+                  <p className="text-sm leading-relaxed text-[var(--text)]">«{dailyNote.text}»</p>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onToggleFavoriteNote && (
+                      <button
+                        type="button"
+                        aria-label={
+                          favNoteIds.includes(dailyNote.id)
+                            ? 'Убрать записку из любимых'
+                            : 'Сохранить записку в любимые'
+                        }
+                        aria-pressed={favNoteIds.includes(dailyNote.id)}
+                        onClick={() => {
+                          triggerHaptic(6);
+                          onToggleFavoriteNote(dailyNote.id);
+                        }}
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                          favNoteIds.includes(dailyNote.id)
+                            ? 'bg-[#FF4D4D] text-white'
+                            : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)]'
+                        }`}
+                      >
+                        <Heart
+                          size={14}
+                          fill={favNoteIds.includes(dailyNote.id) ? 'currentColor' : 'none'}
+                        />
+                      </button>
+                    )}
+                    {onOpenPostcard && (
+                      <button
+                        type="button"
+                        aria-label="Сделать открытку из записки дня"
+                        onClick={() => onOpenPostcard(dailyNote)}
+                        className="w-8 h-8 rounded-lg bg-[var(--bg)] text-[var(--text)] border border-[var(--divider)] flex items-center justify-center"
+                      >
+                        <ImageIcon size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
           <YearHeatmap entries={entries} onSelectMonth={handleScrollToMonth} />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             {monthKeys.map((ym) => renderCalendarMonth(ym))}
@@ -1317,7 +1420,71 @@ export function JournalView({
               </section>
             )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filtered.map((entry) => renderEntryCard(entry))}
+            {filtered.map((entry, idx) => {
+              const showFeedNoteAfter =
+                viewMode === 'feed' &&
+                showAmbientNotes &&
+                !selectMode &&
+                (idx + 1) % 8 === 0 &&
+                idx < filtered.length - 1;
+              const feedNote = showFeedNoteAfter
+                ? getFeedKindNote(Math.floor(idx / 8) + feedNoteOffset, filtered.length)
+                : null;
+              const isNoteFav = feedNote ? favNoteIds.includes(feedNote.id) : false;
+
+              return (
+                <div key={entry.id} className="contents">
+                  {renderEntryCard(entry)}
+                  {feedNote && (
+                    <aside
+                      className="col-span-full rounded-2xl bg-[#FBF8F3] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.08] px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                      data-testid="feed-kind-note"
+                    >
+                      <p className="text-sm text-[var(--text)] leading-relaxed flex-1 min-w-[200px]">
+                        «{feedNote.text}»
+                      </p>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setFeedNoteOffset((n) => n + 1)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold text-[var(--text-muted)]"
+                        >
+                          Ещё ›
+                        </button>
+                        {onToggleFavoriteNote && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(6);
+                              onToggleFavoriteNote(feedNote.id);
+                            }}
+                            aria-label={isNoteFav ? 'Убрать из любимых' : 'Сохранить записку'}
+                            aria-pressed={isNoteFav}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                              isNoteFav
+                                ? 'bg-[#FF4D4D] text-white'
+                                : 'bg-[var(--bg)] text-[var(--text-muted)] border border-[var(--divider)]'
+                            }`}
+                          >
+                            <Heart size={14} fill={isNoteFav ? 'currentColor' : 'none'} />
+                          </button>
+                        )}
+                        {onOpenPostcard && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPostcard(feedNote)}
+                            aria-label="Сделать открытку"
+                            className="w-8 h-8 rounded-lg bg-[var(--bg)] text-[var(--text)] border border-[var(--divider)] flex items-center justify-center"
+                          >
+                            <ImageIcon size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </aside>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1416,6 +1583,13 @@ export function JournalView({
           masters={masters}
           onClose={() => setTriageOpen(false)}
           onEntryUpdated={(next) => onEntryUpdated?.(next)}
+        />
+      )}
+      {exhibitionOpen && (
+        <ExhibitionModal
+          entries={filtered.length > 0 ? filtered : entries}
+          masters={masters}
+          onClose={() => setExhibitionOpen(false)}
         />
       )}
     </div>

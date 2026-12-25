@@ -26,7 +26,8 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
   const [errorText, setErrorText] = useState<string | null>(null);
   const rotateQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  const swipeBack = useEdgeSwipeBack({ enabled: true, onBack: onClose });
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEdgeSwipeBack({ enabled: true, onBack: onClose, panelRef });
   useBackStackEntry(true, onClose);
 
   // Keep queue aligned if entries were deleted externally
@@ -197,15 +198,17 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
 
   return (
     <div
-      {...swipeBack.handlers}
-      style={swipeBack.dragStyle}
+      ref={panelRef}
       className="fixed inset-0 z-50 bg-[var(--bg)] text-[var(--text)] flex flex-col"
       role="dialog"
       aria-modal="true"
       aria-label="Быстрая сортировка работ"
     >
       {/* Top Bar */}
-      <header className="shrink-0 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-3 border-b border-[var(--divider)] flex items-center justify-between gap-3">
+      <header
+        data-swipe-back-header="true"
+        className="shrink-0 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-3 border-b border-[var(--divider)] flex items-center justify-between gap-3"
+      >
         <div className="min-w-0">
           <div className="text-base font-semibold tabular-nums">Осталось: {remaining}</div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums truncate">
@@ -266,7 +269,7 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
 
         {/* Row 2: Filtered Masters + Rotate */}
         <div className="flex items-center gap-2">
-          <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <div data-hscroll="true" className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {filteredMasters.map((m) => {
               const active = currentEntry.masterIds.includes(m.id);
               return (

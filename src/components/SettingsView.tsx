@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { ChevronLeft } from 'lucide-react';
 import { INITIAL_MASTERS } from '../data/catalog';
@@ -11,6 +11,7 @@ import {
 } from '../utils/db';
 import {
   countCustomLibraryItems,
+  formatKindNotesSubtitle,
   formatLibrarySubtitle,
   formatPacksSubtitle,
   formatSealSubtitle,
@@ -20,8 +21,10 @@ import {
   SETTINGS_SUBPAGE_TITLES,
   type SettingsSubpageId,
 } from '../utils/settingsSummary';
+import type { KindNoteItem } from '../data/kindNotes';
 import { AboutSettingsPage } from './settings/AboutSettingsPage';
 import { AppearanceSettingsPage } from './settings/AppearanceSettingsPage';
+import { KindNotesSettingsPage } from './settings/KindNotesSettingsPage';
 import { LibrarySettingsPage } from './settings/LibrarySettingsPage';
 import { PacksSettingsPage } from './settings/PacksSettingsPage';
 import { SealSettingsPage } from './settings/SealSettingsPage';
@@ -41,6 +44,8 @@ interface SettingsViewProps {
   onOpenInstallGuide: () => void;
   onDataImported: () => Promise<void>;
   onShowAllEntries: () => void;
+  onToggleFavoriteNote?: (noteId: string) => void;
+  onOpenPostcard?: (note: KindNoteItem) => void;
 }
 
 export function SettingsView({
@@ -53,6 +58,8 @@ export function SettingsView({
   onOpenInstallGuide,
   onDataImported,
   onShowAllEntries,
+  onToggleFavoriteNote,
+  onOpenPostcard,
 }: SettingsViewProps) {
   const [breakdown, setBreakdown] = useState<DetailedStorageBreakdown | null>(null);
   const [importLogs, setImportLogs] = useState<ImportLogEntry[]>([]);
@@ -90,16 +97,21 @@ export function SettingsView({
     onChangeSubpage(null);
   }, [onChangeSubpage]);
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useBackStackEntry(subpage !== null, closeSubpage);
-  const swipeBack = useEdgeSwipeBack({
+  useEdgeSwipeBack({
     enabled: subpage !== null,
     onBack: closeSubpage,
+    panelRef,
   });
 
   if (subpage !== null) {
     return (
-      <div className="space-y-4" {...swipeBack.handlers} style={swipeBack.dragStyle}>
-        <div className="sticky top-14 lg:top-16 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 py-2 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] flex items-center gap-2">
+      <div ref={panelRef} className="space-y-4">
+        <div
+          data-swipe-back-header="true"
+          className="sticky top-14 lg:top-16 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 py-2 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] flex items-center gap-2"
+        >
           <button
             type="button"
             onClick={() => onChangeSubpage(null)}
@@ -122,6 +134,15 @@ export function SettingsView({
 
         {subpage === 'appearance' && (
           <AppearanceSettingsPage settings={settings} onUpdateSettings={onUpdateSettings} />
+        )}
+
+        {subpage === 'kindNotes' && (
+          <KindNotesSettingsPage
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
+            onToggleFavoriteNote={onToggleFavoriteNote ?? (() => {})}
+            onOpenPostcard={onOpenPostcard ?? (() => {})}
+          />
         )}
 
         {subpage === 'library' && (
@@ -175,6 +196,7 @@ export function SettingsView({
       seal={settings.seal}
       sealSubtitle={formatSealSubtitle(settings.seal)}
       appearanceSubtitle={formatThemeTraditionsSubtitle(settings)}
+      kindNotesSubtitle={formatKindNotesSubtitle(settings)}
       librarySubtitle={formatLibrarySubtitle(
         countCustomLibraryItems(
           settings,

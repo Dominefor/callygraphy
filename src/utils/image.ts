@@ -138,26 +138,53 @@ export function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function loadImageBySrc(src: string, label: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
+export function loadImageSafe(
+  src: string,
+  label: string,
+  timeoutMs = 6000
+): Promise<HTMLImageElement> {
+  const loadPromise = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Не удалось декодировать изображение (${label})`));
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      fn();
+    };
+    img.onload = () => finish(() => resolve(img));
+    img.onerror = () =>
+      finish(() => reject(new Error(`Не удалось декодировать изображение (${label})`)));
     img.src = src;
+    if (img.complete && img.naturalWidth > 0) {
+      finish(() => resolve(img));
+    }
   });
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new Error(
+          `Таймаут загрузки изображения (${Math.round(timeoutMs / 1000)} сек, ${label})`
+        )
+      );
+    }, timeoutMs);
+    loadPromise.finally(() => clearTimeout(timer));
+  });
+
+  return Promise.race([loadPromise, timeoutPromise]);
 }
 
 export async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
   const label = blob.type || 'неизвестный формат';
   const url = URL.createObjectURL(blob);
   try {
-    return await loadImageBySrc(url, label);
+    return await loadImageSafe(url, label, 6000);
   } catch (objectUrlErr) {
     // Второй резервный путь для iOS Safari WebKit: чтение через FileReader.readAsDataURL
     try {
       const dataUrl = await readBlobAsDataUrl(blob);
-      return await loadImageBySrc(dataUrl, label);
+      return await loadImageSafe(dataUrl, label, 6000);
     } catch {
       throw objectUrlErr;
     }

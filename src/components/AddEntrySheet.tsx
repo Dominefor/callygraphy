@@ -25,11 +25,16 @@ import type {
 } from '../types/models';
 import {
   addImportLog,
+  getAllMedia,
   getMaterialOptions,
   saveEntryAndMediaAtomic,
 } from '../utils/db';
 import { readPhotoDateFromBuffered, todayYMD } from '../utils/exif';
-import { formatDetailedError, type BufferedFileData } from '../utils/fileInspect';
+import {
+  computeSourceSignature,
+  formatDetailedError,
+  type BufferedFileData,
+} from '../utils/fileInspect';
 import {
   compressImageFile,
   createId,
@@ -82,6 +87,8 @@ interface BulkDraftItem {
   masterId: string;
   styleId: string;
   pendingRotate: 0 | 90 | 180 | 270;
+  sourceSignature: string;
+  isDuplicate?: boolean;
 }
 
 interface ImportProgressState {
@@ -146,6 +153,7 @@ export function AddEntrySheet({
   const [batchTradition, setBatchTradition] = useState<Tradition | null>(null);
   const [batchMasterId, setBatchMasterId] = useState('');
   const [batchStyleId, setBatchStyleId] = useState('');
+  const [includeDuplicates, setIncludeDuplicates] = useState(false);
 
   const cancelRequestedRef = useRef(false);
   const lastAppliedBatchNonceRef = useRef<number>(0);
@@ -212,6 +220,12 @@ export function AddEntrySheet({
     } else {
       const items: BulkDraftItem[] = pickedBatch.bufferedItems.map((b) => {
         const exif = readPhotoDateFromBuffered(b);
+        const sourceSignature = computeSourceSignature({
+          fileName: b.name,
+          fileSize: b.size,
+          exifDate: exif.source === 'exif' ? exif.date : undefined,
+          bytes: b.bytes,
+        });
         return {
           id: createId('blk'),
           fileData: b,
@@ -224,13 +238,36 @@ export function AddEntrySheet({
           masterId: '',
           styleId: '',
           pendingRotate: 0,
+          sourceSignature,
+          isDuplicate: false,
         };
       });
       items.sort((a, b) => a.date.localeCompare(b.date));
+      setIncludeDuplicates(false);
       setBulkItems((prev) => {
         prev.forEach((it) => URL.revokeObjectURL(it.previewUrl));
         return items;
       });
+      // Detect already-imported photos in IndexedDB asynchronously
+      void getAllMedia()
+        .then((allMedia) => {
+          const existingSigs = new Set<string>();
+          for (const rec of allMedia) {
+            if (rec.meta?.sourceSignature) {
+              existingSigs.add(rec.meta.sourceSignature);
+            }
+          }
+          if (existingSigs.size === 0) return;
+          setBulkItems((prev) =>
+            prev.map((it) => {
+              const dup = existingSigs.has(it.sourceSignature);
+              return dup ? { ...it, isDuplicate: true, selected: false } : it;
+            })
+          );
+        })
+        .catch(() => {
+          // Non-fatal
+        });
       setFailedDetails(pickedBatch.errors);
       setErrorMsg(
         pickedBatch.errors.length > 0
@@ -326,6 +363,12 @@ export function AddEntrySheet({
           totalCompressedBytes += fullBuffer.byteLength + thumbBuffer.byteLength;
           const mediaId = createId('media');
           const exif = readPhotoDateFromBuffered(b);
+          const sourceSignature = computeSourceSignature({
+            fileName: b.name,
+            fileSize: b.size,
+            exifDate: exif.source === 'exif' ? exif.date : undefined,
+            bytes: b.bytes,
+          });
           mediaRecords.push({
             id: mediaId,
             thumbBuffer,
@@ -337,6 +380,7 @@ export function AddEntrySheet({
               dateUncertain: exif.uncertain,
               editState: { ...DEFAULT_EDIT_STATE },
               mimeType: 'image/jpeg',
+              sourceSignature,
             },
           });
           photos.push({ id: createId('photo'), mediaId, addedAt: now });
@@ -618,6 +662,7 @@ export function AddEntrySheet({
                 dateUncertain: it.uncertain,
                 editState: { ...DEFAULT_EDIT_STATE, rotate: it.pendingRotate },
                 mimeType: 'image/jpeg',
+                sourceSignature: it.sourceSignature,
               },
             });
             photos.push({
@@ -1248,6 +1293,33 @@ export function AddEntrySheet({
               </div>
             </div>
 
+            {bulkItems.some((i) => i.isDuplicate) && (
+              <div className="p-2.5 rounded-2xl bg-[#FFF8E6] dark:bg-[#2E2514] border border-[#E5C97B]/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--text)]">
+                  Найдены повторы:{' '}
+                  <strong className="tabular-nums">
+                    {bulkItems.filter((i) => i.isDuplicate).length}
+                  </strong>{' '}
+                  — отмечены как «Уже в дневнике — пропущено»
+                </span>
+                <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeDuplicates}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setIncludeDuplicates(checked);
+                      setBulkItems((prev) =>
+                        prev.map((it) => (it.isDuplicate ? { ...it, selected: checked } : it))
+                      );
+                    }}
+                    className="w-4 h-4 accent-[#FF4D4D]"
+                  />
+                  <span>Всё равно добавить выбранные</span>
+                </label>
+              </div>
+            )}
+
             <div className="space-y-2 max-h-[38vh] overflow-y-auto pr-1">
               {bulkItems.map((it) => {
                 const mName = masters.find((m) => m.id === it.masterId)?.name;
@@ -1298,6 +1370,11 @@ export function AddEntrySheet({
                         {it.pendingRotate > 0 && <span>· {it.pendingRotate}°</span>}
                         <span className="opacity-70">· {formatBytes(it.fileData.size)}</span>
                       </div>
+                      {it.isDuplicate && (
+                        <div className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-[#FFF8E6] dark:bg-[#3A2D14] text-[#8A6100] dark:text-[#F5C74B] text-[10px] font-semibold">
+                          Уже в дневнике — пропущено
+                        </div>
+                      )}
                     </div>
                     <span
                       className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${

@@ -310,3 +310,128 @@ export function findOnThisPeriodEntry(
     matchType: best.matchType,
   };
 }
+
+export interface CommemorativeSeal {
+  id: string;
+  glyph: string;
+  title: string;
+  description: string;
+  unlocked: boolean;
+  progressLabel: string;
+}
+
+const FIVE_CHINESE_SCRIPTS = ['cn-kaishu', 'cn-xingshu', 'cn-caoshu', 'cn-lishu', 'cn-zhuanshu'];
+
+/**
+ * Pure calm milestones engine («Памятные оттиски») — 9 quiet red-ink seals celebrating
+ * steady presence without streaks, fire, or guilt.
+ */
+export function computeCommemorativeSeals(entries: JournalEntry[]): CommemorativeSeal[] {
+  const totalSheets = entries.reduce(
+    (sum, e) => sum + Math.max(1, Array.isArray(e.photos) ? e.photos.length : 1),
+    0
+  );
+  const hasSeries = entries.some((e) => (e.photos?.length ?? 0) >= 2);
+
+  const uniqueStyles = new Set<string>();
+  const uniqueTraditions = new Set<string>();
+  const uniqueDays = new Set<string>();
+  let minMs = Number.POSITIVE_INFINITY;
+  let maxMs = 0;
+
+  for (const e of entries) {
+    if (e.styleId) uniqueStyles.add(e.styleId);
+    if (e.tradition) uniqueTraditions.add(e.tradition);
+    if (e.date) {
+      uniqueDays.add(e.date);
+      const ms = toUtcMs(e.date);
+      if (ms > 0) {
+        if (ms < minMs) minMs = ms;
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+  }
+
+  const cnScriptsDone = FIVE_CHINESE_SCRIPTS.filter((id) => uniqueStyles.has(id)).length;
+  const traditionsDone = ['china', 'japan', 'korea'].filter((t) => uniqueTraditions.has(t)).length;
+  const spanDays =
+    maxMs > 0 && Number.isFinite(minMs)
+      ? Math.max(0, Math.round((maxMs - minMs) / 86_400_000))
+      : 0;
+
+  return [
+    {
+      id: 'first-sheet',
+      glyph: '初',
+      title: 'Первый лист',
+      description: 'Первая работа сохранена в дневник',
+      unlocked: totalSheets >= 1,
+      progressLabel: `${Math.min(1, totalSheets)}/1`,
+    },
+    {
+      id: 'sheets-10',
+      glyph: '十',
+      title: '10 листов',
+      description: 'Десять сохранённых листов практики',
+      unlocked: totalSheets >= 10,
+      progressLabel: `${Math.min(10, totalSheets)}/10`,
+    },
+    {
+      id: 'sheets-50',
+      glyph: '半',
+      title: '50 листов',
+      description: 'Полсотни страниц живого пути',
+      unlocked: totalSheets >= 50,
+      progressLabel: `${Math.min(50, totalSheets)}/50`,
+    },
+    {
+      id: 'sheets-100',
+      glyph: '百',
+      title: '100 листов',
+      description: 'Сотня листов в тихом архиве',
+      unlocked: totalSheets >= 100,
+      progressLabel: `${Math.min(100, totalSheets)}/100`,
+    },
+    {
+      id: 'first-series',
+      glyph: '連',
+      title: 'Первая серия занятия',
+      description: 'Два и более листа в одной записи',
+      unlocked: hasSeries,
+      progressLabel: hasSeries ? 'готово' : '0/1',
+    },
+    {
+      id: 'five-cn-scripts',
+      glyph: '五',
+      title: 'Все 5 китайских почерков',
+      description: 'Кайшу, синшу, цаошу, лишу и чжуаньшу',
+      unlocked: cnScriptsDone >= 5,
+      progressLabel: `${cnScriptsDone}/5`,
+    },
+    {
+      id: 'three-traditions',
+      glyph: '三',
+      title: 'Все 3 традиции',
+      description: 'Китай, Япония и Корея в дневнике',
+      unlocked: traditionsDone >= 3,
+      progressLabel: `${traditionsDone}/3`,
+    },
+    {
+      id: 'days-30',
+      glyph: '月',
+      title: '30 дней с кистью',
+      description: 'Тридцать разных дней практики',
+      unlocked: uniqueDays.size >= 30,
+      progressLabel: `${Math.min(30, uniqueDays.size)}/30`,
+    },
+    {
+      id: 'year-practice',
+      glyph: '年',
+      title: 'Год практики',
+      description: 'Между первым и свежим листом прошёл год',
+      unlocked: spanDays >= 365,
+      progressLabel: `${Math.min(365, spanDays)}/365 дн.`,
+    },
+  ];
+}
+

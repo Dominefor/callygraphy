@@ -184,3 +184,47 @@ export async function readFileToBufferedSource(file: File): Promise<BufferedFile
     blob,
   };
 }
+
+/**
+ * Fast FNV-1a 32-bit hash over the first 4KB and last 4KB of an image buffer
+ * so re-importing the same photo archive reliably detects duplicates without reading full RAM copies.
+ */
+export function computeBytesQuickHash(bytes: Uint8Array): string {
+  const CHUNK = 4096;
+  let hash = 0x811c9dc5;
+  const len = bytes.byteLength;
+  const headEnd = Math.min(len, CHUNK);
+  for (let i = 0; i < headEnd; i++) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 0x01000193);
+  }
+  if (len > CHUNK) {
+    const tailStart = Math.max(headEnd, len - CHUNK);
+    for (let i = tailStart; i < len; i++) {
+      hash ^= bytes[i];
+      hash = Math.imul(hash, 0x01000193);
+    }
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Builds a stable duplicate-detection signature for an imported photo:
+ * normalized file name + byte size + (EXIF date or quick 4KB head/tail hash).
+ */
+export function computeSourceSignature(params: {
+  fileName: string;
+  fileSize: number;
+  exifDate?: string;
+  bytes?: Uint8Array;
+}): string {
+  const cleanName = (params.fileName || 'photo').trim().toLowerCase().replace(/\s+/g, '_');
+  const sizePart = String(Math.max(0, Math.round(params.fileSize || 0)));
+  const tailPart = params.exifDate?.trim()
+    ? `d:${params.exifDate.trim()}`
+    : params.bytes
+      ? `h:${computeBytesQuickHash(params.bytes)}`
+      : 'h:00000000';
+  return `${cleanName}|${sizePart}|${tailPart}`;
+}
+

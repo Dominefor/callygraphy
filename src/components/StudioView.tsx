@@ -6,8 +6,10 @@ import {
   Download,
   Film,
   Grid2x2,
+  Maximize2,
   Pause,
   Play,
+  RotateCcw,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -66,7 +68,40 @@ import {
   saveStudioDrafts,
   type OverlayTransform,
 } from '../utils/studioDrafts';
+import { getKindNotesByCategory, shouldShowKindNote } from '../services/kindNotesService';
 import { triggerHaptic } from '../utils/haptics';
+import { ExhibitionModal } from './ExhibitionModal';
+
+const LAST_EXPORT_STYLE_KEY = 'yume_last_export_style_v1';
+
+interface SavedExportStyle {
+  format: AspectFormat;
+  speedMs: number;
+  transitionStyle: AnimationTransitionStyle;
+  livingBreath: boolean;
+  titleCard: boolean;
+  gifQuality: GifQualityPreset;
+  showDates: boolean;
+  animShowLabel: boolean;
+  showSeal: boolean;
+}
+
+function readLastExportStyle(): SavedExportStyle | null {
+  try {
+    const raw = localStorage.getItem(LAST_EXPORT_STYLE_KEY);
+    return raw ? (JSON.parse(raw) as SavedExportStyle) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastExportStyle(style: SavedExportStyle): void {
+  try {
+    localStorage.setItem(LAST_EXPORT_STYLE_KEY, JSON.stringify(style));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 function TransitionMiniIcon({ id, active }: { id: AnimationTransitionStyle; active: boolean }) {
   const stroke = active ? '#FFFFFF' : 'currentColor';
@@ -253,6 +288,15 @@ export function StudioView({
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [lastAnimExport, setLastAnimExport] = useState<LastAnimationExport | null>(null);
+  const [lastExportStyle, setLastExportStyle] = useState<SavedExportStyle | null>(() =>
+    readLastExportStyle()
+  );
+  const [exhibitionOpen, setExhibitionOpen] = useState(false);
+
+  const quietProgressNote = useMemo(() => {
+    const list = getKindNotesByCategory('progress');
+    return list[entries.length % list.length] ?? list[0];
+  }, [entries.length]);
 
   // Comparison settings
   const [compareSource, setCompareSource] = useState<'twoEntries' | 'workVsRef'>('twoEntries');
@@ -915,7 +959,7 @@ export function StudioView({
           seal: settings.seal,
           bgDark: settings.theme === 'dark',
           transition: transitionStyle,
-          livingBreath,
+          livingBreath: false, // MP4-only subtle zoom keeps GIF compact & smooth
           titleCard,
           titleCardPeriod: buildTitleCardPeriod(),
           titleCardCount: loadedFramesRef.current.length,
@@ -925,6 +969,19 @@ export function StudioView({
         setExportProgress,
         presetToUse
       );
+      const savedStyle: SavedExportStyle = {
+        format,
+        speedMs,
+        transitionStyle,
+        livingBreath,
+        titleCard,
+        gifQuality: presetToUse,
+        showDates,
+        animShowLabel,
+        showSeal,
+      };
+      writeLastExportStyle(savedStyle);
+      setLastExportStyle(savedStyle);
       const filename = `yume-calligraphy-${getExportYear()}.gif`;
       setLastAnimExport({
         blob,
@@ -969,6 +1026,19 @@ export function StudioView({
         transitionStyle !== 'cut',
         setExportProgress
       );
+      const savedStyle: SavedExportStyle = {
+        format,
+        speedMs,
+        transitionStyle,
+        livingBreath,
+        titleCard,
+        gifQuality,
+        showDates,
+        animShowLabel,
+        showSeal,
+      };
+      writeLastExportStyle(savedStyle);
+      setLastExportStyle(savedStyle);
       const filename = `yume-calligraphy-${getExportYear()}.${ext}`;
       setLastAnimExport({
         blob,
@@ -1087,41 +1157,57 @@ export function StudioView({
 
   return (
     <div className="space-y-5">
-      {/* Sub-tabs */}
-      <div
-        className="flex items-center gap-1 p-1 bg-[var(--surface)] rounded-xl max-w-md"
-        role="tablist"
-        aria-label="Инструменты Студии"
-      >
-        {(
-          [
-            { id: 'collage', label: 'Коллаж', icon: Grid2x2 },
-            { id: 'animation', label: 'Анимация', icon: Film },
-            { id: 'compare', label: 'Сравнение', icon: SlidersHorizontal },
-          ] as const
-        ).map((t) => {
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={subTab === t.id}
-              onClick={() => {
-                setSubTab(t.id);
-                setStatusMessage(null);
-              }}
-              className={`flex-1 min-h-[42px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
-                subTab === t.id
-                  ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
-                  : 'text-[var(--text-muted)]'
-              }`}
-            >
-              <Icon size={15} />
-              {t.label}
-            </button>
-          );
-        })}
+      {/* Sub-tabs + Exhibition */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="flex items-center gap-1 p-1 bg-[var(--surface)] rounded-xl max-w-md flex-1"
+          role="tablist"
+          aria-label="Инструменты Студии"
+        >
+          {(
+            [
+              { id: 'collage', label: 'Коллаж', icon: Grid2x2 },
+              { id: 'animation', label: 'Анимация', icon: Film },
+              { id: 'compare', label: 'Сравнение', icon: SlidersHorizontal },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={subTab === t.id}
+                onClick={() => {
+                  setSubTab(t.id);
+                  setStatusMessage(null);
+                }}
+                className={`flex-1 min-h-[42px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                  subTab === t.id
+                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                <Icon size={15} />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {entries.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8);
+              setExhibitionOpen(true);
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <Maximize2 size={14} />
+            Выставка
+          </button>
+        )}
       </div>
 
       {statusMessage && (
@@ -1385,13 +1471,37 @@ export function StudioView({
             <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
               {/* Карусель 7 стилей перехода */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-semibold text-[var(--text-muted)]">
                     Переход
                   </span>
-                  <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
-                    {ANIMATION_TRANSITION_META.find((t) => t.id === transitionStyle)?.desc}
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {lastExportStyle && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic(6);
+                          setFormat(lastExportStyle.format);
+                          setSpeedMs(lastExportStyle.speedMs);
+                          setTransitionStyle(lastExportStyle.transitionStyle);
+                          setLivingBreath(lastExportStyle.livingBreath);
+                          setTitleCard(lastExportStyle.titleCard);
+                          setGifQuality(lastExportStyle.gifQuality);
+                          setShowDates(lastExportStyle.showDates);
+                          setAnimShowLabel(lastExportStyle.animShowLabel);
+                          setShowSeal(lastExportStyle.showSeal);
+                          setStatusMessage('Применён прошлый стиль экспорта.');
+                        }}
+                        className="min-h-[28px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-[11px] font-semibold text-[var(--text)] inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <RotateCcw size={11} />
+                        Повторить прошлый стиль
+                      </button>
+                    )}
+                    <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                      {ANIMATION_TRANSITION_META.find((t) => t.id === transitionStyle)?.desc}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1 sm:grid sm:grid-cols-4 xl:grid-cols-7 sm:gap-1.5 sm:overflow-visible sm:mx-0 sm:px-0">
                   {ANIMATION_TRANSITION_META.map((tr) => {
@@ -1488,7 +1598,7 @@ export function StudioView({
                     livingBreath ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
                   }`}
                 >
-                  Живое дыхание
+                  Живое дыхание (MP4)
                 </button>
                 <button
                   type="button"
@@ -1727,6 +1837,15 @@ export function StudioView({
               <Share2 size={17} />
               Сохранить сравнение (PNG)
             </button>
+
+            {shouldShowKindNote(settings, 'ambient') && quietProgressNote && (
+              <p
+                className="text-xs text-center text-[var(--text-muted)] italic px-2 leading-relaxed"
+                data-testid="studio-compare-progress-note"
+              >
+                «{quietProgressNote.text}»
+              </p>
+            )}
           </div>
 
           <div className="lg:col-span-5 p-4 rounded-2xl bg-[var(--surface)] space-y-4">
@@ -2032,6 +2151,14 @@ export function StudioView({
             )}
           </div>
         </div>
+      )}
+
+      {exhibitionOpen && (
+        <ExhibitionModal
+          entries={entries}
+          masters={masters}
+          onClose={() => setExhibitionOpen(false)}
+        />
       )}
     </div>
   );

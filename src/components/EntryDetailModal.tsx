@@ -108,7 +108,8 @@ export function EntryDetailModal({
   onComparePair,
   onSelectForCompare,
   onCompareWithReference,
-}: EntryDetailModalProps) {
+  onMarkedNeedsReview,
+}: EntryDetailModalProps & { onMarkedNeedsReview?: () => void }) {
   const [photoIdx, setPhotoIdx] = useState(() =>
     Math.max(0, entry.photos.findIndex((p) => p.id === entry.coverPhotoId))
   );
@@ -116,6 +117,7 @@ export function EntryDetailModal({
   const [splitPos, setSplitPos] = useState(50);
   const [refreshKey, setRefreshKey] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editorOpenSeq, setEditorOpenSeq] = useState(0);
   const [toneUpdating, setToneUpdating] = useState(false);
   const [rotating, setRotating] = useState(false);
   const rotateQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -130,10 +132,12 @@ export function EntryDetailModal({
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
   useBackStackEntry(true, onClose);
-  const edgeSwipe = useEdgeSwipeBack({
+  useEdgeSwipeBack({
     enabled: !editorOpen && !viewerTarget,
     onBack: onClose,
+    panelRef,
   });
 
   const entrySwipeRef = useRef<{ x: number; y: number; active: boolean }>({
@@ -558,15 +562,11 @@ export function EntryDetailModal({
 
   return (
     <div
+      ref={panelRef}
       className="fixed inset-0 z-50 bg-[var(--bg)] text-[var(--text)] overflow-y-auto pt-safe pb-nav-safe shadow-2xl"
-      style={edgeSwipe.dragStyle}
       role="dialog"
       aria-modal="true"
       aria-label={`Запись от ${formatDateRu(entry.date)}`}
-      onTouchStart={edgeSwipe.handlers.onTouchStart}
-      onTouchMove={edgeSwipe.handlers.onTouchMove}
-      onTouchEnd={edgeSwipe.handlers.onTouchEnd}
-      onTouchCancel={edgeSwipe.handlers.onTouchCancel}
     >
       <input
         id="yume-entry-ref-input"
@@ -585,7 +585,10 @@ export function EntryDetailModal({
       />
 
       {/* Sticky header */}
-      <div className="sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-3 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)]">
+      <div
+        data-swipe-back-header="true"
+        className="sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-3 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)]"
+      >
         <button
           type="button"
           onClick={onClose}
@@ -626,7 +629,11 @@ export function EntryDetailModal({
             type="button"
             onClick={() => {
               triggerHaptic(8);
-              void patchEntry({ needsReview: !entry.needsReview });
+              const nextReview = !entry.needsReview;
+              void patchEntry({ needsReview: nextReview });
+              if (nextReview && onMarkedNeedsReview) {
+                onMarkedNeedsReview();
+              }
             }}
             aria-label={entry.needsReview ? 'Снять отметку «К разбору»' : 'Разобрать на уроке'}
             aria-pressed={entry.needsReview}
@@ -709,8 +716,8 @@ export function EntryDetailModal({
               if (viewMode === 'slider' || editorOpen || viewerTarget) return;
               if (e.touches.length !== 1) return;
               const t = e.touches[0];
-              // Leave the left 28px edge free for useEdgeSwipeBack
-              if (t.clientX <= 28) return;
+              // Leave the left 64px edge free for useEdgeSwipeBack
+              if (t.clientX <= 64) return;
               entrySwipeRef.current = { x: t.clientX, y: t.clientY, active: true };
             }}
             onTouchEnd={(e) => {
@@ -963,7 +970,10 @@ export function EntryDetailModal({
               <>
                 <button
                   type="button"
-                  onClick={() => setEditorOpen(true)}
+                  onClick={() => {
+                    setEditorOpenSeq((n) => n + 1);
+                    setEditorOpen(true);
+                  }}
                   className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium inline-flex items-center gap-1.5"
                 >
                   <SlidersHorizontal size={16} />
@@ -1288,6 +1298,7 @@ export function EntryDetailModal({
 
       {editorOpen && activeMedia && (
         <FrameEditorModal
+          key={`${entry.id}:${activePhoto?.id ?? activeMedia.id}:${editorOpenSeq}`}
           media={activeMedia}
           initialEditOverride={activePhoto?.editState}
           onSave={handleSaveFrameEdit}
