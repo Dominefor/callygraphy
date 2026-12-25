@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
+  AlertTriangle,
+  ArrowLeftRight,
   Check,
   Download,
   Film,
@@ -11,8 +11,10 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
-import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { INITIAL_STYLES, TRADITION_META } from '../data/catalog';
+import { REFERENCE_ASSETS, type ReferenceAsset } from '../data/referenceAssets';
 import type {
   AppSettings,
   AspectFormat,
@@ -22,20 +24,37 @@ import type {
   StudioSubTab,
   Tradition,
 } from '../types/models';
-import { formatShortDateRu, selectPresetEntries } from '../utils/analytics';
+import { formatBytes, formatShortDateRu } from '../utils/analytics';
 import { getMedia } from '../utils/db';
-import { renderEditedCanvas } from '../utils/image';
+import {
+  DEFAULT_EDIT_STATE,
+  loadImageFromBlob,
+  releaseCanvas,
+  renderEditedCanvas,
+} from '../utils/image';
 import {
   canvasToPngBlob,
   type CollageBgMode,
   drawAnimationScene,
   exportAnimationGif,
   exportAnimationMp4,
+  GIF_QUALITY_PRESETS,
+  type GifQualityPreset,
   renderCollageToCanvas,
   renderComparisonToCanvas,
   shareOrDownloadBlob,
 } from '../utils/studioExport';
-import { MediaThumb } from './MediaThumb';
+import {
+  buildFrameCandidates,
+  DEFAULT_STUDIO_FILTER,
+  filterFrameCandidates,
+  selectStudioPreset,
+  type StudioFilterState,
+  type StudioFrameCandidate,
+} from '../utils/studioFilters';
+import { FramePickerGrid } from './FramePickerGrid';
+import { MediaImage } from './MediaImage';
+import { ReferenceImage } from './ReferenceImage';
 
 interface StudioViewProps {
   entries: JournalEntry[];
@@ -54,6 +73,75 @@ const SPEEDS = [
   { ms: 1500, label: '1.5 с' },
 ];
 
+const GIF_SIZE_OPTIONS: Array<{ id: GifQualityPreset; title: string; subtitle: string }> = [
+  { id: 'light', title: 'Лёгкий (VK / TG)', subtitle: 'до 480px · 64 цв.' },
+  { id: 'medium', title: 'Средний', subtitle: 'до 640px · 128 цв.' },
+  { id: 'high', title: 'Высокий (архив)', subtitle: 'до 800px · 256 цв.' },
+];
+
+const LARGE_GIF_WARNING_BYTES = 1_800_000;
+
+type CompareSlot =
+  | { kind: 'sheet'; entryId: string; photoId?: string }
+  | { kind: 'entryRef'; entryId: string; mediaId: string }
+  | { kind: 'asset'; assetId: string };
+
+interface LastAnimationExport {
+  blob: Blob;
+  filename: string;
+  kind: 'gif' | 'mp4' | 'webm';
+  sizeBytes: number;
+  usedFallback?: boolean;
+}
+
+function getExportYear(): string {
+  return String(new Date().getFullYear());
+}
+
+function renderAssetFallbackCanvas(asset: ReferenceAsset): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 720;
+  c.height = 900;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#F7F2E8';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#2B2220';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 220px "Noto Serif TC", "Songti TC", serif';
+  ctx.fillText(asset.fallbackGlyph || '書', c.width / 2, c.height * 0.44);
+  ctx.font = '600 28px Montserrat, sans-serif';
+  ctx.fillText(asset.title, c.width / 2, c.height * 0.72);
+  ctx.fillStyle = '#6D625E';
+  ctx.font = '500 20px Montserrat, sans-serif';
+  ctx.fillText(asset.nativeTitle || asset.year || '', c.width / 2, c.height * 0.78);
+  return c;
+}
+
+async function renderAssetToCanvas(asset: ReferenceAsset): Promise<HTMLCanvasElement> {
+  try {
+    const resp = await fetch(asset.localPath);
+    if (resp.ok && resp.headers.get('content-type')?.startsWith('image/')) {
+      const blob = await resp.blob();
+      const img = await loadImageFromBlob(blob);
+      const sw = img.naturalWidth || img.width || 720;
+      const sh = img.naturalHeight || img.height || 900;
+      const scale = Math.min(1, 900 / Math.max(sw, sh));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(sw * scale));
+      c.height = Math.max(1, Math.round(sh * scale));
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    }
+  } catch {
+    // Fallback to clean silk card canvas below
+  }
+  return renderAssetFallbackCanvas(asset);
+}
+
 export function StudioView({
   entries,
   masters,
@@ -64,9 +152,8 @@ export function StudioView({
 }: StudioViewProps) {
   const [subTab, setSubTab] = useState<StudioSubTab>('collage');
   const [format, setFormat] = useState<AspectFormat>('4:5');
-  const [filterTradition, setFilterTradition] = useState<Tradition | 'all'>('all');
-  const [filterMasterIds, setFilterMasterIds] = useState<string[]>([]);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [studioFilter, setStudioFilter] = useState<StudioFilterState>(DEFAULT_STUDIO_FILTER);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
   // Collage settings
   const [bgMode, setBgMode] = useState<CollageBgMode>('yume');
@@ -78,27 +165,39 @@ export function StudioView({
   const [sealCorner, setSealCorner] = useState<'br' | 'bl' | 'tr' | 'tl'>('br');
   const [layoutVariant, setLayoutVariant] = useState<0 | 1>(0);
 
-  // Animation settings
+  // Animation settings (по умолчанию Лёгкий GIF и кроссфейд выключен ради веса для VK / TG)
   const [speedMs, setSpeedMs] = useState(1000);
-  const [crossfade, setCrossfade] = useState(true);
+  const [crossfade, setCrossfade] = useState(false);
+  const [gifQuality, setGifQuality] = useState<GifQualityPreset>('light');
   const [animPlaying, setAnimPlaying] = useState(true);
   const [animShowLabel, setAnimShowLabel] = useState(true);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [lastAnimExport, setLastAnimExport] = useState<LastAnimationExport | null>(null);
 
   // Comparison settings
   const [compareSource, setCompareSource] = useState<'twoEntries' | 'workVsRef'>('twoEntries');
-  const [compareLeftId, setCompareLeftId] = useState<string>('');
-  const [compareRightId, setCompareRightId] = useState<string>('');
+  const [leftSlot, setLeftSlot] = useState<CompareSlot | null>(null);
+  const [rightSlot, setRightSlot] = useState<CompareSlot | null>(null);
   const [compareMode, setCompareMode] = useState<'slider' | 'sideBySide' | 'overlay'>('slider');
   const [splitPos, setSplitPos] = useState(50);
   const [overlayAlpha, setOverlayAlpha] = useState(50);
   const [cleanLeft, setCleanLeft] = useState(false);
   const [cleanRight, setCleanRight] = useState(false);
 
+  // Compare gallery picker modal state
+  const [comparePickerSide, setComparePickerSide] = useState<'left' | 'right' | null>(null);
+  const [comparePickerTab, setComparePickerTab] = useState<'works' | 'samples'>('works');
+  const [comparePickerFilter, setComparePickerFilter] = useState<StudioFilterState>({
+    ...DEFAULT_STUDIO_FILTER,
+    scope: 'allSheets',
+  });
+
   const collageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const loadedFramesRef = useRef<Array<{ id: string; canvas: HTMLCanvasElement; date: string; label: string }>>([]);
+  const loadedFramesRef = useRef<
+    Array<{ key: string; canvas: HTMLCanvasElement; date: string; label: string }>
+  >([]);
   const [framesVersion, setFramesVersion] = useState(0);
 
   const compareRefLeftCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -106,97 +205,162 @@ export function StudioView({
   const comparePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const [compareVersion, setCompareVersion] = useState(0);
 
-  // Apply prefill from Journal / Reference
+  // Карта всех кадров по ключу `${entryId}:${photoId}` (работает и для обложек, и для отдельных листов серий)
+  const allSheetCandidates = useMemo(
+    () => buildFrameCandidates(entries, 'allSheets'),
+    [entries]
+  );
+
+  const candidateByKey = useMemo(() => {
+    const map = new Map<string, StudioFrameCandidate>();
+    for (const c of allSheetCandidates) map.set(c.key, c);
+    return map;
+  }, [allSheetCandidates]);
+
+  // Список записей с прикреплёнными пользовательскими образцами + классические работы ReferenceAssets
+  const entryReferenceItems = useMemo(
+    () => entries.filter((e) => Boolean(e.referencePhotoId)),
+    [entries]
+  );
+  const museumWorkAssets = useMemo(
+    () => Object.values(REFERENCE_ASSETS).filter((a) => a.kind === 'work'),
+    []
+  );
+
+  // Apply prefill from Journal / Reference / EntryDetail
   useEffect(() => {
     if (!prefill) return;
     setSubTab(prefill.tab);
-    if (prefill.tradition) {
-      setFilterTradition(prefill.tradition);
-      onChangeTraditionTheme(prefill.tradition);
-    }
-    if (prefill.masterIds) {
-      setFilterMasterIds(prefill.masterIds);
-      const firstMaster = masters.find((m) => m.id === prefill.masterIds?.[0]);
-      if (firstMaster) setHeaderTitle(firstMaster.name);
-    }
-    if (prefill.comparePair) {
-      setCompareSource('twoEntries');
-      setCompareLeftId(prefill.comparePair[0]);
-      setCompareRightId(prefill.comparePair[1]);
-    }
-    if (prefill.entryIds) {
-      setSelectedIds(prefill.entryIds);
-    }
-    onConsumePrefill();
-  }, [prefill, masters, onConsumePrefill, onChangeTraditionTheme]);
+    setStatusMessage(null);
+    setLastAnimExport(null);
 
-  const poolEntries = useMemo(() => {
-    const sorted = entries
-      .slice()
-      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-    return sorted.filter((e) => {
-      if (filterTradition !== 'all' && e.tradition !== filterTradition) return false;
-      if (filterMasterIds.length > 0 && !e.masterIds.some((id) => filterMasterIds.includes(id))) {
-        return false;
+    if (prefill.tradition || prefill.masterIds || prefill.styleId) {
+      setStudioFilter((prev) => ({
+        ...prev,
+        tradition: prefill.tradition ?? prev.tradition,
+        masterIds: prefill.masterIds ?? prev.masterIds,
+        styleId: prefill.styleId ?? prev.styleId,
+      }));
+      if (prefill.tradition) {
+        onChangeTraditionTheme(prefill.tradition);
       }
-      return true;
-    });
-  }, [entries, filterTradition, filterMasterIds]);
+      if (prefill.masterIds?.length) {
+        const firstMaster = masters.find((m) => m.id === prefill.masterIds?.[0]);
+        if (firstMaster) setHeaderTitle(firstMaster.name);
+      }
+    }
 
-  // Keep valid selection defaulting to chronological pool (up to 4 for collage)
+    if (prefill.compareSource) {
+      setCompareSource(prefill.compareSource);
+    } else if (prefill.compareTargets || prefill.comparePair) {
+      setCompareSource('twoEntries');
+    }
+
+    if (prefill.compareTargets) {
+      const [tA, tB] = prefill.compareTargets;
+      setLeftSlot({ kind: 'sheet', entryId: tA.entryId, photoId: tA.photoId });
+      setRightSlot({ kind: 'sheet', entryId: tB.entryId, photoId: tB.photoId });
+    } else if (prefill.comparePair) {
+      setLeftSlot({ kind: 'sheet', entryId: prefill.comparePair[0] });
+      setRightSlot({ kind: 'sheet', entryId: prefill.comparePair[1] });
+    }
+
+    if (prefill.entryIds && prefill.entryIds.length > 0) {
+      const keys = prefill.entryIds
+        .map((eid) => {
+          const entry = entries.find((e) => e.id === eid);
+          const cover = entry?.photos.find((p) => p.id === entry.coverPhotoId) ?? entry?.photos[0];
+          return cover ? `${eid}:${cover.id}` : null;
+        })
+        .filter((x): x is string => Boolean(x));
+      if (keys.length > 0) setSelectedKeys(keys);
+    }
+
+    onConsumePrefill();
+  }, [prefill, masters, entries, onConsumePrefill, onChangeTraditionTheme]);
+
+  // Инициализация выбранных кадров по умолчанию (или очистка несуществующих при удалении)
   useEffect(() => {
-    const valid = selectedIds.filter((id) => poolEntries.some((e) => e.id === id));
-    if (valid.length === 0 && poolEntries.length > 0) {
-      setSelectedIds(selectPresetEntries(poolEntries, 'best4').map((e) => e.id));
-    } else if (valid.length !== selectedIds.length) {
-      setSelectedIds(valid);
+    const valid = selectedKeys.filter((k) => candidateByKey.has(k));
+    if (valid.length !== selectedKeys.length) {
+      setSelectedKeys(valid);
+      return;
+    }
+    if (valid.length === 0 && entries.length > 0) {
+      const scoped = buildFrameCandidates(entries, studioFilter.scope);
+      const pool = filterFrameCandidates(scoped, studioFilter);
+      const fallback = selectStudioPreset(pool.length > 0 ? pool : scoped, 'last4');
+      if (fallback.length > 0) {
+        setSelectedKeys(fallback.map((f) => f.key));
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [poolEntries]);
+  }, [entries, candidateByKey]);
 
-  // Default compare entries
+  // Инициализация слотов Сравнения по умолчанию (самый ранний слева, самый последний справа)
   useEffect(() => {
     if (entries.length === 0) return;
-    const chrono = entries.slice().sort((a, b) => a.date.localeCompare(b.date));
-    if (!compareLeftId || !entries.some((e) => e.id === compareLeftId)) {
-      setCompareLeftId(chrono[0].id);
-    }
-    if (!compareRightId || !entries.some((e) => e.id === compareRightId)) {
-      setCompareRightId(chrono[chrono.length - 1].id);
-    }
-  }, [entries, compareLeftId, compareRightId]);
+    const chrono = entries
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
 
-  const selectedEntries = useMemo(
+    const isSlotValid = (slot: CompareSlot | null): boolean => {
+      if (!slot) return false;
+      if (slot.kind === 'asset') return Boolean(REFERENCE_ASSETS[slot.assetId]);
+      return entries.some((e) => e.id === slot.entryId);
+    };
+
+    if (!isSlotValid(leftSlot)) {
+      setLeftSlot({ kind: 'sheet', entryId: chrono[0].id });
+    }
+    if (!isSlotValid(rightSlot)) {
+      setRightSlot({ kind: 'sheet', entryId: chrono[chrono.length - 1].id });
+    }
+  }, [entries, leftSlot, rightSlot]);
+
+  const selectedCandidates = useMemo(
     () =>
-      selectedIds
-        .map((id) => entries.find((e) => e.id === id))
-        .filter((x): x is JournalEntry => Boolean(x)),
-    [selectedIds, entries]
+      selectedKeys
+        .map((k) => candidateByKey.get(k))
+        .filter((x): x is StudioFrameCandidate => Boolean(x)),
+    [selectedKeys, candidateByKey]
   );
 
   // Decode selected frames once whenever selection changes
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const decoded: Array<{ id: string; canvas: HTMLCanvasElement; date: string; label: string }> = [];
-      for (const e of selectedEntries) {
-        const cover = e.photos.find((p) => p.id === e.coverPhotoId) ?? e.photos[0];
-        if (!cover) continue;
-        const media = await getMedia(cover.mediaId);
+      const decoded: Array<{
+        key: string;
+        canvas: HTMLCanvasElement;
+        date: string;
+        label: string;
+      }> = [];
+      for (const cand of selectedCandidates) {
+        const media = await getMedia(cand.mediaId);
         if (!media) continue;
-        const canvas = await renderEditedCanvas(media.fullBlob, media.meta.editState, { maxSide: 720 });
-        const mName = masters.find((m) => e.masterIds.includes(m.id))?.name ?? TRADITION_META[e.tradition].label;
-        decoded.push({ id: e.id, canvas, date: e.date, label: mName });
+        const canvas = await renderEditedCanvas(media.fullBlob, media.meta.editState, {
+          maxSide: 840,
+          geometryBaked: media.meta.geometryBaked,
+        });
+        const mName =
+          masters.find((m) => cand.masterIds.includes(m.id))?.name ??
+          TRADITION_META[cand.tradition].label;
+        decoded.push({ key: cand.key, canvas, date: cand.date, label: mName });
       }
       if (!cancelled) {
+        const prev = loadedFramesRef.current;
         loadedFramesRef.current = decoded;
+        prev.forEach((f) => releaseCanvas(f.canvas));
         setFramesVersion((v) => v + 1);
+      } else {
+        decoded.forEach((f) => releaseCanvas(f.canvas));
       }
     })().catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [selectedEntries, masters]);
+  }, [selectedCandidates, masters]);
 
   // Render collage preview canvas
   useEffect(() => {
@@ -212,7 +376,7 @@ export function StudioView({
         format,
         padding,
         bgMode,
-        tradition: filterTradition,
+        tradition: studioFilter.tradition,
         showDates,
         headerTitle,
         headerSubtitle,
@@ -227,13 +391,14 @@ export function StudioView({
     dst.width = rendered.width;
     dst.height = rendered.height;
     dst.getContext('2d')!.drawImage(rendered, 0, 0);
+    releaseCanvas(rendered);
   }, [
     subTab,
     framesVersion,
     format,
     padding,
     bgMode,
-    filterTradition,
+    studioFilter.tradition,
     showDates,
     headerTitle,
     headerSubtitle,
@@ -262,7 +427,7 @@ export function StudioView({
     const ctx = dst.getContext('2d')!;
 
     if (frames.length === 0) {
-      ctx.fillStyle = '#F6F4F4';
+      ctx.fillStyle = settings.theme === 'dark' ? '#141112' : '#F6F4F4';
       ctx.fillRect(0, 0, w, h);
       return;
     }
@@ -322,50 +487,123 @@ export function StudioView({
     settings.theme,
   ]);
 
+  const describeCompareSlot = (slot: CompareSlot | null): {
+    label: string;
+    title: string;
+    date?: string;
+    mediaId?: string;
+    asset?: ReferenceAsset;
+  } => {
+    if (!slot) {
+      return { label: 'Не выбрано', title: 'Выбрать кадр' };
+    }
+    if (slot.kind === 'asset') {
+      const asset = REFERENCE_ASSETS[slot.assetId];
+      return {
+        label: 'Образец',
+        title: asset?.title ?? 'Классический образец',
+        date: asset?.year,
+        asset,
+      };
+    }
+    if (slot.kind === 'entryRef') {
+      const e = entries.find((x) => x.id === slot.entryId);
+      return {
+        label: 'Образец',
+        title: e?.monument ? `Образец: ${e.monument}` : 'Прикреплённый образец',
+        date: e ? formatShortDateRu(e.date) : undefined,
+        mediaId: slot.mediaId,
+      };
+    }
+    const e = entries.find((x) => x.id === slot.entryId);
+    if (!e) return { label: 'Лист', title: 'Не найден' };
+    const photo =
+      (slot.photoId ? e.photos.find((p) => p.id === slot.photoId) : undefined) ??
+      e.photos.find((p) => p.id === e.coverPhotoId) ??
+      e.photos[0];
+    return {
+      label: formatShortDateRu(e.date),
+      title: e.monument || TRADITION_META[e.tradition].label,
+      date: formatShortDateRu(e.date),
+      mediaId: photo?.mediaId,
+    };
+  };
+
   // Load comparison images
   useEffect(() => {
-    if (subTab !== 'compare') return;
+    if (subTab !== 'compare' || !leftSlot) return;
     let cancelled = false;
+
+    const resolveSlotCanvas = async (
+      slot: CompareSlot,
+      overrideClean: boolean
+    ): Promise<HTMLCanvasElement | null> => {
+      if (slot.kind === 'asset') {
+        const asset = REFERENCE_ASSETS[slot.assetId];
+        if (!asset) return null;
+        return renderAssetToCanvas(asset);
+      }
+      if (slot.kind === 'entryRef') {
+        const media = await getMedia(slot.mediaId);
+        if (!media) return null;
+        return renderEditedCanvas(media.fullBlob, media.meta.editState, {
+          overrideCleanInk: overrideClean || media.meta.editState.cleanInk,
+          maxSide: 960,
+          geometryBaked: media.meta.geometryBaked,
+        });
+      }
+      const entry = entries.find((e) => e.id === slot.entryId);
+      if (!entry) return null;
+      const photo =
+        (slot.photoId ? entry.photos.find((p) => p.id === slot.photoId) : undefined) ??
+        entry.photos.find((p) => p.id === entry.coverPhotoId) ??
+        entry.photos[0];
+      if (!photo) return null;
+      const media = await getMedia(photo.mediaId);
+      if (!media) return null;
+      return renderEditedCanvas(media.fullBlob, media.meta.editState, {
+        overrideCleanInk: overrideClean || media.meta.editState.cleanInk,
+        maxSide: 960,
+        geometryBaked: media.meta.geometryBaked,
+      });
+    };
+
     (async () => {
-      const leftEntry = entries.find((e) => e.id === compareLeftId);
-      const rightEntry = entries.find((e) => e.id === compareRightId);
-      if (!leftEntry) return;
+      const lCanvas = await resolveSlotCanvas(leftSlot, cleanLeft);
+      if (!lCanvas) return;
 
-      const leftCover = leftEntry.photos.find((p) => p.id === leftEntry.coverPhotoId) ?? leftEntry.photos[0];
-      if (!leftCover) return;
-      const leftMedia = await getMedia(leftCover.mediaId);
-      if (!leftMedia) return;
-
-      let rightMedia = null;
-      if (compareSource === 'workVsRef' && leftEntry.referencePhotoId) {
-        rightMedia = await getMedia(leftEntry.referencePhotoId);
-      } else if (rightEntry) {
-        const rightCover =
-          rightEntry.photos.find((p) => p.id === rightEntry.coverPhotoId) ?? rightEntry.photos[0];
-        if (rightCover) rightMedia = await getMedia(rightCover.mediaId);
+      let effectiveRightSlot: CompareSlot = rightSlot ?? leftSlot;
+      if (compareSource === 'workVsRef' && leftSlot.kind === 'sheet') {
+        const leftEntry = entries.find((e) => e.id === leftSlot.entryId);
+        if (leftEntry?.referencePhotoId) {
+          effectiveRightSlot = {
+            kind: 'entryRef',
+            entryId: leftEntry.id,
+            mediaId: leftEntry.referencePhotoId,
+          };
+        }
       }
 
-      const lCanvas = await renderEditedCanvas(leftMedia.fullBlob, leftMedia.meta.editState, {
-        overrideCleanInk: cleanLeft || leftMedia.meta.editState.cleanInk,
-        maxSide: 900,
-      });
-      const rCanvas = rightMedia
-        ? await renderEditedCanvas(rightMedia.fullBlob, rightMedia.meta.editState, {
-            overrideCleanInk: cleanRight || rightMedia.meta.editState.cleanInk,
-            maxSide: 900,
-          })
-        : lCanvas;
+      const rCanvas = (await resolveSlotCanvas(effectiveRightSlot, cleanRight)) ?? lCanvas;
 
       if (!cancelled) {
+        const prevL = compareRefLeftCanvas.current;
+        const prevR = compareRefRightCanvas.current;
         compareRefLeftCanvas.current = lCanvas;
         compareRefRightCanvas.current = rCanvas;
+        if (prevL && prevL !== lCanvas) releaseCanvas(prevL);
+        if (prevR && prevR !== rCanvas && prevR !== prevL) releaseCanvas(prevR);
         setCompareVersion((v) => v + 1);
+      } else {
+        releaseCanvas(lCanvas);
+        if (rCanvas !== lCanvas) releaseCanvas(rCanvas);
       }
     })().catch(() => {});
+
     return () => {
       cancelled = true;
     };
-  }, [subTab, compareLeftId, compareRightId, compareSource, cleanLeft, cleanRight, entries]);
+  }, [subTab, leftSlot, rightSlot, compareSource, cleanLeft, cleanRight, entries]);
 
   // Draw comparison preview
   useEffect(() => {
@@ -373,15 +611,15 @@ export function StudioView({
     const left = compareRefLeftCanvas.current;
     const right = compareRefRightCanvas.current;
     if (!left || !right) return;
-    const leftEntry = entries.find((e) => e.id === compareLeftId);
-    const rightEntry = entries.find((e) => e.id === compareRightId);
-    const lLabel = leftEntry ? formatShortDateRu(leftEntry.date) : 'Было';
-    const rLabel =
-      compareSource === 'workVsRef' && leftEntry?.referencePhotoId
-        ? 'Образец'
-        : rightEntry
-        ? formatShortDateRu(rightEntry.date)
-        : 'Стало';
+
+    const leftMeta = describeCompareSlot(leftSlot);
+    let rightMeta = describeCompareSlot(rightSlot);
+    if (compareSource === 'workVsRef' && leftSlot?.kind === 'sheet') {
+      const le = entries.find((e) => e.id === leftSlot.entryId);
+      if (le?.referencePhotoId) {
+        rightMeta = { label: 'Образец', title: 'Образец' };
+      }
+    }
 
     const out = renderComparisonToCanvas(
       left,
@@ -389,37 +627,29 @@ export function StudioView({
       compareMode,
       splitPos / 100,
       overlayAlpha / 100,
-      lLabel,
-      rLabel,
+      leftMeta.label || 'Было',
+      rightMeta.label || 'Стало',
       showSeal ? settings.seal : undefined
     );
     const dst = comparePreviewRef.current;
     dst.width = out.width;
     dst.height = out.height;
     dst.getContext('2d')!.drawImage(out, 0, 0);
+    releaseCanvas(out);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     subTab,
     compareVersion,
     compareMode,
     splitPos,
     overlayAlpha,
-    compareLeftId,
-    compareRightId,
+    leftSlot,
+    rightSlot,
     compareSource,
     entries,
     showSeal,
     settings.seal,
   ]);
-
-  const moveSelected = (idx: number, dir: -1 | 1) => {
-    setSelectedIds((prev) => {
-      const target = idx + dir;
-      if (target < 0 || target >= prev.length) return prev;
-      const next = [...prev];
-      [next[idx], next[target]] = [next[target], next[idx]];
-      return next;
-    });
-  };
 
   const handleExportCollage = async () => {
     if (loadedFramesRef.current.length === 0) return;
@@ -431,7 +661,7 @@ export function StudioView({
           format,
           padding,
           bgMode,
-          tradition: filterTradition,
+          tradition: studioFilter.tradition,
           showDates,
           headerTitle,
           headerSubtitle,
@@ -443,17 +673,28 @@ export function StudioView({
         1080
       );
       const blob = await canvasToPngBlob(full);
-      const res = await shareOrDownloadBlob(blob, `yume-collage-${Date.now()}.png`);
-      setStatusMessage(res === 'shared' ? 'Открыто меню сохранения' : 'Коллаж сохранён (PNG)');
+      releaseCanvas(full);
+      const filename = `yume-collage-${getExportYear()}.png`;
+      const res = await shareOrDownloadBlob(blob, filename);
+      setStatusMessage(
+        res === 'shared'
+          ? `Открыто меню сохранения (${formatBytes(blob.size)})`
+          : `Коллаж сохранён (${formatBytes(blob.size)})`
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Ошибка экспорта коллажа');
     }
   };
 
-  const handleExportGif = async () => {
+  const handleExportGif = async (presetOverride?: GifQualityPreset) => {
     if (loadedFramesRef.current.length === 0) return;
+    const presetToUse = presetOverride ?? gifQuality;
     setExportProgress(0);
-    setStatusMessage('Создаю GIF-анимацию...');
+    setStatusMessage(
+      presetToUse === 'ultra'
+        ? 'Сжимаю GIF (до 400px / 48 цветов)...'
+        : `Создаю GIF (${GIF_QUALITY_PRESETS[presetToUse].shortLabel})...`
+    );
     try {
       const blob = await exportAnimationGif(
         loadedFramesRef.current,
@@ -467,10 +708,22 @@ export function StudioView({
         },
         speedMs,
         crossfade,
-        setExportProgress
+        setExportProgress,
+        presetToUse
       );
-      const res = await shareOrDownloadBlob(blob, `yume-progress-${Date.now()}.gif`);
-      setStatusMessage(res === 'shared' ? 'GIF отправлен в меню сохранения' : 'GIF сохранён');
+      const filename = `yume-calligraphy-${getExportYear()}.gif`;
+      setLastAnimExport({
+        blob,
+        filename,
+        kind: 'gif',
+        sizeBytes: blob.size,
+      });
+      const res = await shareOrDownloadBlob(blob, filename);
+      setStatusMessage(
+        res === 'shared'
+          ? `GIF готов: ${formatBytes(blob.size)} · открыто меню сохранения`
+          : `GIF сохранён (${formatBytes(blob.size)})`
+      );
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Не удалось создать GIF');
     } finally {
@@ -481,7 +734,7 @@ export function StudioView({
   const handleExportMp4 = async () => {
     if (loadedFramesRef.current.length === 0) return;
     setExportProgress(0);
-    setStatusMessage('Кодирую видео...');
+    setStatusMessage('Кодирую лёгкое видео MP4...');
     try {
       const { blob, ext, usedFallback } = await exportAnimationMp4(
         loadedFramesRef.current,
@@ -497,14 +750,24 @@ export function StudioView({
         crossfade,
         setExportProgress
       );
-      await shareOrDownloadBlob(blob, `yume-progress-${Date.now()}.${ext}`);
+      const filename = `yume-calligraphy-${getExportYear()}.${ext}`;
+      setLastAnimExport({
+        blob,
+        filename,
+        kind: ext,
+        sizeBytes: blob.size,
+        usedFallback,
+      });
+      await shareOrDownloadBlob(blob, filename);
       setStatusMessage(
         usedFallback
-          ? `Видео сохранено в .${ext} (резервный кодер). Для iPhone лучше использовать GIF.`
-          : 'MP4-видео успешно сохранено'
+          ? `Видео .${ext} сохранено (${formatBytes(blob.size)}, резервный кодер).`
+          : `MP4 готово: ${formatBytes(blob.size)} — удобно для VK, TG и сторис`
       );
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'Ошибка кодирования видео. Попробуйте GIF.');
+      setStatusMessage(
+        err instanceof Error ? err.message : 'Ошибка кодирования видео. Попробуйте GIF.'
+      );
     } finally {
       setExportProgress(null);
     }
@@ -513,11 +776,24 @@ export function StudioView({
   const handleExportCompare = async () => {
     if (!comparePreviewRef.current) return;
     const blob = await canvasToPngBlob(comparePreviewRef.current);
-    const res = await shareOrDownloadBlob(blob, `yume-compare-${Date.now()}.png`);
-    setStatusMessage(res === 'shared' ? 'Открыто меню сохранения' : 'Сравнение сохранено (PNG)');
+    const filename = `yume-compare-${getExportYear()}.png`;
+    const res = await shareOrDownloadBlob(blob, filename);
+    setStatusMessage(
+      res === 'shared'
+        ? `Открыто меню сохранения (${formatBytes(blob.size)})`
+        : `Сравнение сохранено (${formatBytes(blob.size)})`
+    );
   };
 
-  const renderFormatAndFilters = () => (
+  const swapCompareSlots = () => {
+    setCompareSource('twoEntries');
+    setLeftSlot(rightSlot);
+    setRightSlot(leftSlot);
+    setCleanLeft(cleanRight);
+    setCleanRight(cleanLeft);
+  };
+
+  const renderFormatAndPicker = () => (
     <div className="space-y-4">
       <div className="space-y-1.5">
         <span className="text-xs font-semibold text-[var(--text-muted)]">1. Формат</span>
@@ -539,165 +815,20 @@ export function StudioView({
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <span className="text-xs font-semibold text-[var(--text-muted)]">2. Традиция и мастер</span>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setFilterTradition('all');
-              setFilterMasterIds([]);
-              onChangeTraditionTheme('all');
-            }}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold ${
-              filterTradition === 'all' ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--surface)]'
-            }`}
-          >
-            Все
-          </button>
-          {TRADITIONS_ORDER.map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                setFilterTradition(t);
-                setFilterMasterIds([]);
-                onChangeTraditionTheme(t);
-              }}
-              style={
-                filterTradition === t
-                  ? { backgroundColor: TRADITION_META[t].color, color: '#070102' }
-                  : undefined
-              }
-              className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold ${
-                filterTradition === t ? '' : 'bg-[var(--surface)]'
-              }`}
-            >
-              {TRADITION_META[t].label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex gap-1.5 overflow-x-auto no-scrollbar pt-1">
-          {masters
-            .filter((m) => filterTradition === 'all' || m.tradition === filterTradition)
-            .map((m) => {
-              const active = filterMasterIds.includes(m.id);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() =>
-                    setFilterMasterIds((prev) =>
-                      prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id]
-                    )
-                  }
-                  className={`min-h-[36px] px-2.5 rounded-lg text-xs whitespace-nowrap shrink-0 border ${
-                    active
-                      ? 'bg-[var(--dir-accent)] text-[var(--dir-on-accent)] border-transparent font-semibold'
-                      : 'border-[var(--divider-strong)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {m.name}
-                </button>
-              );
-            })}
-        </div>
-      </div>
-
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-[var(--text-muted)]">
-            3. Кадры ({selectedIds.length} из {poolEntries.length})
-          </span>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: 'best4', label: '4 лучших' },
-              { id: 'onePerMonth', label: 'По 1 в месяц' },
-              { id: 'covers', label: 'Только обложки' },
-              { id: 'all', label: 'Все кадры' },
-            ] as const
-          ).map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setSelectedIds(selectPresetEntries(poolEntries, p.id).map((e) => e.id))}
-              className="min-h-[36px] px-2.5 rounded-lg bg-[var(--surface)] text-xs font-medium hover:bg-[var(--surface-2)]"
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-48 overflow-y-auto p-1">
-          {poolEntries.map((e) => {
-            const orderIdx = selectedIds.indexOf(e.id);
-            const selected = orderIdx !== -1;
-            const cover = e.photos.find((p) => p.id === e.coverPhotoId) ?? e.photos[0];
-            return (
-              <button
-                key={e.id}
-                type="button"
-                onClick={() =>
-                  setSelectedIds((prev) =>
-                    prev.includes(e.id) ? prev.filter((id) => id !== e.id) : [...prev, e.id]
-                  )
-                }
-                className={`relative aspect-[4/5] rounded-xl overflow-hidden border-2 transition-all ${
-                  selected ? 'border-[#FF4D4D]' : 'border-transparent opacity-65'
-                }`}
-              >
-                <MediaThumb mediaId={cover?.mediaId} alt="" className="w-full h-full object-cover" />
-                {selected && (
-                  <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[#FF4D4D] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
-                    {orderIdx + 1}
-                  </span>
-                )}
-                <span className="absolute inset-x-0 bottom-0 text-[9px] font-medium text-white bg-black/55 py-0.5 tabular-nums">
-                  {formatShortDateRu(e.date).slice(0, 5)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {selectedIds.length > 1 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {selectedIds.map((id, i) => {
-              const e = entries.find((x) => x.id === id);
-              if (!e) return null;
-              return (
-                <div
-                  key={id}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--surface)] text-[11px] tabular-nums"
-                >
-                  <span>
-                    {i + 1}. {formatShortDateRu(e.date).slice(0, 5)}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Передвинуть раньше"
-                    onClick={() => moveSelected(i, -1)}
-                    className="p-0.5 hover:text-[#FF4D4D]"
-                  >
-                    <ArrowUp size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Передвинуть позже"
-                    onClick={() => moveSelected(i, 1)}
-                    className="p-0.5 hover:text-[#FF4D4D]"
-                  >
-                    <ArrowDown size={12} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <span className="text-xs font-semibold text-[var(--text-muted)]">
+          2. Кадры и отбор
+        </span>
+        <FramePickerGrid
+          entries={entries}
+          masters={masters}
+          styles={INITIAL_STYLES}
+          filter={studioFilter}
+          onChangeFilter={setStudioFilter}
+          onTraditionChange={onChangeTraditionTheme}
+          selectedKeys={selectedKeys}
+          onChangeSelectedKeys={setSelectedKeys}
+        />
       </div>
     </div>
   );
@@ -712,6 +843,28 @@ export function StudioView({
       </div>
     );
   }
+
+  const leftDesc = describeCompareSlot(leftSlot);
+  const rightDesc =
+    compareSource === 'workVsRef' && leftSlot?.kind === 'sheet'
+      ? (() => {
+          const le = entries.find((e) => e.id === leftSlot.entryId);
+          return le?.referencePhotoId
+            ? {
+                label: 'Образец',
+                title: le.monument ? `Образец: ${le.monument}` : 'Прикреплённый образец',
+                mediaId: le.referencePhotoId,
+              }
+            : describeCompareSlot(rightSlot);
+        })()
+      : describeCompareSlot(rightSlot);
+
+  const singleCompareKey =
+    comparePickerSide === 'left' && leftSlot?.kind === 'sheet'
+      ? `${leftSlot.entryId}:${leftSlot.photoId ?? ''}`
+      : comparePickerSide === 'right' && rightSlot?.kind === 'sheet'
+      ? `${rightSlot.entryId}:${rightSlot.photoId ?? ''}`
+      : undefined;
 
   return (
     <div className="space-y-5">
@@ -753,7 +906,7 @@ export function StudioView({
       </div>
 
       {statusMessage && (
-        <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-medium text-[var(--text)]">
+        <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-medium text-[var(--text)] tabular-nums">
           {statusMessage}
           {exportProgress !== null && ` · ${exportProgress}%`}
         </div>
@@ -775,8 +928,8 @@ export function StudioView({
               <button
                 type="button"
                 onClick={() => void handleExportCollage()}
-                disabled={selectedEntries.length === 0}
-                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                disabled={selectedCandidates.length === 0}
+                className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
               >
                 <Share2 size={17} />
                 Сохранить коллаж (PNG)
@@ -792,7 +945,7 @@ export function StudioView({
           </div>
 
           <div className="lg:col-span-6 space-y-5">
-            {renderFormatAndFilters()}
+            {renderFormatAndPicker()}
 
             <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
               <div className="space-y-1.5">
@@ -913,34 +1066,142 @@ export function StudioView({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                disabled={exportProgress !== null || selectedEntries.length === 0}
+                disabled={exportProgress !== null || selectedCandidates.length === 0}
                 onClick={() => void handleExportGif()}
-                className="min-h-[48px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                className="min-h-[50px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
               >
                 <Download size={17} />
                 Экспорт GIF
               </button>
               <button
                 type="button"
-                disabled={exportProgress !== null || selectedEntries.length === 0}
+                disabled={exportProgress !== null || selectedCandidates.length === 0}
                 onClick={() => void handleExportMp4()}
-                className="min-h-[48px] px-4 rounded-xl bg-[var(--text)] text-[var(--bg)] text-sm font-semibold inline-flex items-center justify-center gap-2"
+                className="min-h-[50px] px-4 py-1.5 rounded-xl bg-[var(--text)] disabled:opacity-50 text-[var(--bg)] text-left inline-flex items-center justify-center gap-2"
               >
-                <Film size={17} />
-                Экспорт MP4
+                <Film size={17} className="shrink-0" />
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold">Экспорт MP4</div>
+                  <div className="text-[10px] opacity-80">Рекомендуем для VK, TG и сторис</div>
+                </div>
               </button>
             </div>
+
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed px-1">
+              Для автоплея в VK: нажмите «Сохранить изображение / видео» в Фото и прикрепите из галереи — прямая отправка GIF в VK прикрепляет его как документ.
+            </p>
+
+            {/* Умная карточка результата анимации + контроль веса для VK / TG */}
+            {lastAnimExport && (
+              <div
+                className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
+                  lastAnimExport.kind === 'gif' && lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
+                    ? 'bg-[#FFF8E6] dark:bg-[#2D2514] border-[#F5BC2D]/60'
+                    : 'bg-[var(--surface)] border-[var(--divider)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold tabular-nums">
+                    Готово: {lastAnimExport.filename} ·{' '}
+                    <span
+                      className={
+                        lastAnimExport.kind === 'gif' &&
+                        lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES
+                          ? 'text-[#A66E00] dark:text-[#F8D46E]'
+                          : 'text-[var(--text)]'
+                      }
+                    >
+                      {formatBytes(lastAnimExport.sizeBytes)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void shareOrDownloadBlob(lastAnimExport.blob, lastAnimExport.filename)}
+                    className="min-h-[34px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider-strong)] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Share2 size={13} />
+                    Сохранить / Поделиться
+                  </button>
+                </div>
+
+                {lastAnimExport.kind === 'gif' &&
+                  lastAnimExport.sizeBytes > LARGE_GIF_WARNING_BYTES && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-start gap-1.5 text-[11px] text-[#7D5300] dark:text-[#F8D46E] leading-snug">
+                        <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                        <span>
+                          Для автоплея в VK и Telegram лучше ≤ 1.5–2 МБ. Сожмите сильнее или сохраните в MP4 (обычно в 5× легче).
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={exportProgress !== null}
+                          onClick={() => void handleExportGif('ultra')}
+                          className="min-h-[36px] px-3 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          Сжать сильнее (до 400px / 48 цветов)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportProgress !== null}
+                          onClick={() => void handleExportMp4()}
+                          className="min-h-[36px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold disabled:opacity-50"
+                        >
+                          Сделать лёгкий MP4
+                        </button>
+                      </div>
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-6 space-y-5">
-            {renderFormatAndFilters()}
+            {renderFormatAndPicker()}
 
             <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+              {/* Размер и вес GIF */}
               <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[var(--text-muted)]">Темп смены кадров</span>
+                <span className="text-xs font-semibold text-[var(--text-muted)]">
+                  Размер и вес GIF
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {GIF_SIZE_OPTIONS.map((opt) => {
+                    const active = gifQuality === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setGifQuality(opt.id)}
+                        className={`min-h-[52px] p-2 rounded-xl text-left border transition-colors ${
+                          active
+                            ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                            : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold leading-tight">{opt.title}</div>
+                        <div
+                          className={`text-[10px] tabular-nums mt-0.5 ${
+                            active ? 'text-white/90' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {opt.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-[var(--text-muted)]">
+                  Темп смены кадров
+                </span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {SPEEDS.map((sp) => (
                     <button
@@ -997,8 +1258,15 @@ export function StudioView({
                   Печать
                 </button>
               </div>
+
+              {crossfade && (
+                <p className="text-[11px] text-[#A66E00] dark:text-[#F8D46E] leading-relaxed">
+                  Плавный кроссфейд увеличивает вес GIF примерно в 2–3 раза. Для лёгкой отправки в VK/TG отключите его или выберите MP4.
+                </p>
+              )}
+
               <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                GIF кодируется полностью офлайн прямо в браузере (gifenc). MP4 использует WebCodecs / mediabunny; если устройство не поддерживает H.264, сработает резервный кодер или подсказка выбрать GIF.
+                <strong>MP4 · Рекомендуем для VK, TG и сторис (обычно в 5× легче GIF)</strong>. GIF в режиме «Лёгкий» оптимизирован до 480px и 64 цветов для плавного автоплея.
               </p>
             </div>
           </div>
@@ -1110,40 +1378,85 @@ export function StudioView({
               ))}
             </div>
 
+            {/* Визуальные карточки выбора левого и правого листа + ⇄ Поменять местами */}
             <div className="space-y-2.5">
-              <label className="block space-y-1">
-                <span className="text-xs text-[var(--text-muted)]">
-                  {compareSource === 'workVsRef' ? 'Моя работа' : 'Левый лист (Было)'}
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--text-muted)]">
+                  Выбор кадров (по фотогалерее)
                 </span>
-                <select
-                  value={compareLeftId}
-                  onChange={(e) => setCompareLeftId(e.target.value)}
-                  className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
+                <button
+                  type="button"
+                  onClick={swapCompareSlots}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-xs font-semibold inline-flex items-center gap-1"
                 >
-                  {entries.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {formatShortDateRu(e.date)} — {e.monument || TRADITION_META[e.tradition].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <ArrowLeftRight size={13} />
+                  Поменять местами
+                </button>
+              </div>
 
-              {compareSource === 'twoEntries' && (
-                <label className="block space-y-1">
-                  <span className="text-xs text-[var(--text-muted)]">Правый лист (Стало)</span>
-                  <select
-                    value={compareRightId}
-                    onChange={(e) => setCompareRightId(e.target.value)}
-                    className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs"
-                  >
-                    {entries.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {formatShortDateRu(e.date)} — {e.monument || TRADITION_META[e.tradition].label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComparePickerTab('works');
+                    setComparePickerSide('left');
+                  }}
+                  className="p-2 rounded-2xl bg-[var(--bg)] border border-[var(--divider-strong)] text-left space-y-2 hover:border-[#FF4D4D] transition-colors"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)]">
+                    <span>{compareSource === 'workVsRef' ? 'Моя работа' : 'Левый (Было)'}</span>
+                    <span className="text-[#FF4D4D]">Выбрать</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-12 h-14 rounded-lg overflow-hidden bg-[var(--surface-2)] shrink-0">
+                      {leftDesc.mediaId ? (
+                        <MediaImage mediaId={leftDesc.mediaId} alt="" compactError className="w-full h-full" />
+                      ) : leftDesc.asset ? (
+                        <ReferenceImage asset={leftDesc.asset} alt="" className="w-full h-full" />
+                      ) : null}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{leftDesc.title}</div>
+                      {leftDesc.date && (
+                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {leftDesc.date}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComparePickerTab(compareSource === 'workVsRef' ? 'samples' : 'works');
+                    setComparePickerSide('right');
+                  }}
+                  className="p-2 rounded-2xl bg-[var(--bg)] border border-[var(--divider-strong)] text-left space-y-2 hover:border-[#FF4D4D] transition-colors"
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)]">
+                    <span>{compareSource === 'workVsRef' ? 'Образец' : 'Правый (Стало)'}</span>
+                    <span className="text-[#FF4D4D]">Выбрать</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-12 h-14 rounded-lg overflow-hidden bg-[var(--surface-2)] shrink-0">
+                      {rightDesc.mediaId ? (
+                        <MediaImage mediaId={rightDesc.mediaId} alt="" compactError className="w-full h-full" />
+                      ) : rightDesc.asset ? (
+                        <ReferenceImage asset={rightDesc.asset} alt="" className="w-full h-full" />
+                      ) : null}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{rightDesc.title}</div>
+                      {rightDesc.date && (
+                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {rightDesc.date}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -1168,6 +1481,153 @@ export function StudioView({
                 Чистая тушь (правый)
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Модальная 3-колоночная фотогалерея выбора левого / правого листа (+ вкладка Образцы) */}
+      {comparePickerSide && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setComparePickerSide(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Выбор листа для сравнения"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-xl max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-4 sm:p-5 pb-[calc(var(--safe-bottom)+1.25rem)] sm:pb-5 space-y-4 sheet-enter"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold">
+                {comparePickerSide === 'left'
+                  ? 'Выбор левого кадра'
+                  : 'Выбор правого кадра'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setComparePickerSide(null)}
+                aria-label="Закрыть выбор"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--surface)] rounded-xl">
+              <button
+                type="button"
+                onClick={() => setComparePickerTab('works')}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold ${
+                  comparePickerTab === 'works'
+                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                Мои листы
+              </button>
+              <button
+                type="button"
+                onClick={() => setComparePickerTab('samples')}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold ${
+                  comparePickerTab === 'samples'
+                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                Образцы
+              </button>
+            </div>
+
+            {comparePickerTab === 'works' ? (
+              <FramePickerGrid
+                entries={entries}
+                masters={masters}
+                styles={INITIAL_STYLES}
+                filter={comparePickerFilter}
+                onChangeFilter={setComparePickerFilter}
+                singleSelectKey={singleCompareKey}
+                onPickSingle={(cand) => {
+                  const nextSlot: CompareSlot = {
+                    kind: 'sheet',
+                    entryId: cand.entryId,
+                    photoId: cand.photoId,
+                  };
+                  if (comparePickerSide === 'left') {
+                    setLeftSlot(nextSlot);
+                  } else {
+                    setCompareSource('twoEntries');
+                    setRightSlot(nextSlot);
+                  }
+                  setComparePickerSide(null);
+                }}
+              />
+            ) : (
+              <div className="space-y-4">
+                {entryReferenceItems.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-[var(--text-muted)]">
+                      Загруженные вами образцы ({entryReferenceItems.length})
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {entryReferenceItems.map((e) => (
+                        <button
+                          key={e.id}
+                          type="button"
+                          onClick={() => {
+                            const refSlot: CompareSlot = {
+                              kind: 'entryRef',
+                              entryId: e.id,
+                              mediaId: e.referencePhotoId!,
+                            };
+                            if (comparePickerSide === 'left') setLeftSlot(refSlot);
+                            else setRightSlot(refSlot);
+                            setComparePickerSide(null);
+                          }}
+                          className="relative aspect-[4/5] rounded-xl overflow-hidden bg-[var(--surface-2)] border border-[var(--divider)] text-left"
+                        >
+                          <MediaImage
+                            mediaId={e.referencePhotoId}
+                            alt=""
+                            lazy
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-black/70 text-[10px] text-white truncate">
+                            {e.monument || formatShortDateRu(e.date)}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[var(--text-muted)]">
+                    Классические памятники из справочника ({museumWorkAssets.length})
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 max-h-[340px] overflow-y-auto p-0.5">
+                    {museumWorkAssets.map((asset) => (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => {
+                          const assetSlot: CompareSlot = { kind: 'asset', assetId: asset.id };
+                          if (comparePickerSide === 'left') setLeftSlot(assetSlot);
+                          else setRightSlot(assetSlot);
+                          setComparePickerSide(null);
+                        }}
+                        className="relative aspect-[4/5] rounded-xl overflow-hidden bg-[var(--surface-2)] border border-[var(--divider)] text-left"
+                      >
+                        <ReferenceImage asset={asset} alt={asset.title} className="w-full h-full" />
+                        <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-black/75 text-[10px] text-white truncate">
+                          {asset.title}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

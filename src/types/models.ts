@@ -49,10 +49,13 @@ export interface PhotoItem {
   caption?: string;
 }
 
+export type PhotoQualityPreset = 'economy' | 'sharp' | 'max';
+
 export interface MediaRecord {
   id: string;
   thumbBlob: Blob;
   fullBlob: Blob;
+  originalFullBlob?: Blob;
   meta: {
     width: number;
     height: number;
@@ -60,6 +63,8 @@ export interface MediaRecord {
     dateUncertain?: boolean;
     editState: PhotoEditState;
     mimeType: string;
+    rev?: number;
+    geometryBaked?: boolean;
   };
 }
 
@@ -196,6 +201,7 @@ export interface AppSettings {
   seal: SealProfile;
   onboardingDone: boolean;
   lastBackupAt?: number;
+  photoQuality?: PhotoQualityPreset;
   customMonuments: string[];
   customMaterials: {
     paper: string[];
@@ -205,6 +211,11 @@ export interface AppSettings {
   sampleEntriesLoaded?: boolean;
 }
 
+export interface StudioCompareTarget {
+  entryId: string;
+  photoId?: string;
+}
+
 export interface StudioPrefill {
   tab: StudioSubTab;
   tradition?: Tradition | 'all';
@@ -212,6 +223,8 @@ export interface StudioPrefill {
   styleId?: string;
   entryIds?: string[];
   comparePair?: [string, string]; // [entryIdA, entryIdB]
+  compareTargets?: [StudioCompareTarget, StudioCompareTarget];
+  compareSource?: 'twoEntries' | 'workVsRef';
 }
 
 export interface AddEntryPrefill {

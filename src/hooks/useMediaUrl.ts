@@ -1,109 +1,150 @@
 import { useEffect, useState } from 'react';
-import { getMedia } from '../utils/db';
+import {
+  acquireMediaUrl,
+  getCachedMediaUrlSnapshot,
+  subscribeMediaChange,
+  type MediaVariant,
+} from '../services/mediaUrlCache';
 import type { MediaRecord } from '../types/models';
-import { invalidateThumbCache, thumbUrlCache } from './thumbCache';
+import { getMedia } from '../utils/db';
+import { invalidateThumbCache } from './thumbCache';
 
 export { invalidateThumbCache };
 
 export interface MediaUrlState {
   url: string | null;
+  meta: MediaRecord['meta'] | null;
+  resolvedVariant: MediaVariant;
   status: 'idle' | 'loading' | 'ready' | 'error';
   errorReason: string | null;
 }
 
 export function useMediaUrlState(
   mediaId: string | undefined,
-  variant: 'thumb' | 'full' = 'thumb',
-  refreshKey = 0
+  variant: MediaVariant = 'thumb',
+  rev = 0
 ): MediaUrlState {
+  const [changeTick, setChangeTick] = useState(0);
   const [state, setState] = useState<MediaUrlState>(() => {
-    if (!mediaId) return { url: null, status: 'idle', errorReason: null };
-    if (variant === 'thumb' && thumbUrlCache.has(mediaId)) {
-      return { url: thumbUrlCache.get(mediaId)!, status: 'ready', errorReason: null };
+    if (!mediaId) {
+      return {
+        url: null,
+        meta: null,
+        resolvedVariant: variant,
+        status: 'idle',
+        errorReason: null,
+      };
     }
-    return { url: null, status: 'loading', errorReason: null };
+    const cached = getCachedMediaUrlSnapshot(mediaId, variant, rev);
+    if (cached) {
+      return {
+        url: cached.url,
+        meta: cached.meta,
+        resolvedVariant: cached.resolvedVariant,
+        status: 'ready',
+        errorReason: null,
+      };
+    }
+    return {
+      url: null,
+      meta: null,
+      resolvedVariant: variant,
+      status: 'loading',
+      errorReason: null,
+    };
   });
 
   useEffect(() => {
+    if (!mediaId) return;
+    return subscribeMediaChange(mediaId, () => {
+      setChangeTick((t) => t + 1);
+    });
+  }, [mediaId]);
+
+  useEffect(() => {
     if (!mediaId) {
-      setState({ url: null, status: 'idle', errorReason: null });
+      setState({
+        url: null,
+        meta: null,
+        resolvedVariant: variant,
+        status: 'idle',
+        errorReason: null,
+      });
       return;
     }
-    if (variant === 'thumb' && refreshKey === 0 && thumbUrlCache.has(mediaId)) {
-      setState({ url: thumbUrlCache.get(mediaId)!, status: 'ready', errorReason: null });
+
+    const cached = getCachedMediaUrlSnapshot(mediaId, variant, rev);
+    if (cached) {
+      setState({
+        url: cached.url,
+        meta: cached.meta,
+        resolvedVariant: cached.resolvedVariant,
+        status: 'ready',
+        errorReason: null,
+      });
       return;
     }
 
     let cancelled = false;
-    let localFullUrl: string | null = null;
-    setState((prev) => ({ ...prev, status: 'loading', errorReason: null }));
+    setState((prev) => ({
+      ...prev,
+      status: prev.url ? 'ready' : 'loading',
+      errorReason: null,
+    }));
 
-    getMedia(mediaId)
-      .then((rec) => {
+    acquireMediaUrl(mediaId, variant, { rev })
+      .then((snap) => {
         if (cancelled) return;
-        if (!rec) {
-          setState({ url: null, status: 'error', errorReason: 'Файл не найден в базе' });
-          return;
-        }
-        const blob = variant === 'thumb' ? rec.thumbBlob : rec.fullBlob;
-        if (!(blob instanceof Blob) || blob.size <= 0) {
-          setState({ url: null, status: 'error', errorReason: 'Повреждённый или пустой файл' });
-          return;
-        }
-
-        const nextUrl = URL.createObjectURL(blob);
-        if (variant === 'thumb') {
-          const prevCached = thumbUrlCache.get(mediaId);
-          if (prevCached && prevCached !== nextUrl) {
-            try {
-              URL.revokeObjectURL(prevCached);
-            } catch {
-              // Ignore
-            }
-          }
-          thumbUrlCache.set(mediaId, nextUrl);
-        } else {
-          localFullUrl = nextUrl;
-        }
-
-        setState({ url: nextUrl, status: 'ready', errorReason: null });
+        setState({
+          url: snap.url,
+          meta: snap.meta,
+          resolvedVariant: snap.resolvedVariant,
+          status: 'ready',
+          errorReason: null,
+        });
       })
-      .catch(() => {
-        if (!cancelled) {
-          setState({ url: null, status: 'error', errorReason: 'Ошибка чтения из IndexedDB' });
-        }
+      .catch((err) => {
+        if (cancelled) return;
+        setState({
+          url: null,
+          meta: null,
+          resolvedVariant: variant,
+          status: 'error',
+          errorReason: err instanceof Error ? err.message : 'Ошибка чтения файла',
+        });
       });
 
+    // ВАЖНО: Никогда не вызываем URL.revokeObjectURL здесь в cleanup!
+    // Жизненным циклом URL управляет единый кэш src/services/mediaUrlCache.ts.
     return () => {
       cancelled = true;
-      // Никогда не отзываем активный thumb ObjectURL при размонтировании карточки;
-      // отзываем только временный full-вариант или при явной инвалидации кэша.
-      if (localFullUrl && variant === 'full') {
-        try {
-          URL.revokeObjectURL(localFullUrl);
-        } catch {
-          // Ignore
-        }
-      }
     };
-  }, [mediaId, variant, refreshKey]);
+  }, [mediaId, variant, rev, changeTick]);
 
   return state;
 }
 
 /**
- * Загружает миниатюру или полное изображение из IndexedDB и безопасно освобождает ObjectURL.
+ * Загружает миниатюру или полное изображение из IndexedDB через единый кэш ObjectURL.
  */
 export function useMediaUrl(
   mediaId: string | undefined,
-  variant: 'thumb' | 'full' = 'thumb',
-  refreshKey = 0
+  variant: MediaVariant = 'thumb',
+  rev = 0
 ): string | null {
-  return useMediaUrlState(mediaId, variant, refreshKey).url;
+  return useMediaUrlState(mediaId, variant, rev).url;
 }
 
-export function useMediaRecord(mediaId: string | undefined, refreshKey = 0): MediaRecord | null {
+export function useMediaRecord(mediaId: string | undefined, rev = 0): MediaRecord | null {
   const [record, setRecord] = useState<MediaRecord | null>(null);
+  const [changeTick, setChangeTick] = useState(0);
+
+  useEffect(() => {
+    if (!mediaId) return;
+    return subscribeMediaChange(mediaId, () => {
+      setChangeTick((t) => t + 1);
+    });
+  }, [mediaId]);
 
   useEffect(() => {
     if (!mediaId) {
@@ -121,7 +162,7 @@ export function useMediaRecord(mediaId: string | undefined, refreshKey = 0): Med
     return () => {
       cancelled = true;
     };
-  }, [mediaId, refreshKey]);
+  }, [mediaId, rev, changeTick]);
 
   return record;
 }

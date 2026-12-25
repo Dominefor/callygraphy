@@ -2,12 +2,14 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import JSZip from 'jszip';
 import { DEFAULT_MATERIALS_OPTIONS, INITIAL_MASTERS } from '../data/catalog';
 import { invalidateThumbCache } from '../hooks/thumbCache';
+import { invalidateMediaUrlCache, updateMediaMetaInCache } from '../services/mediaUrlCache';
 import type {
   AppSettings,
   ImportLogEntry,
   JournalEntry,
   MasterProfile,
   MediaRecord,
+  PhotoEditState,
 } from '../types/models';
 import { formatBytes } from './analytics';
 import {
@@ -88,6 +90,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     textured: true,
   },
   onboardingDone: false,
+  photoQuality: 'sharp',
   customMonuments: [],
   customMaterials: {
     paper: [],
@@ -394,7 +397,7 @@ export async function updateEntryAndMediaAtomic(
 ): Promise<void> {
   await saveEntryAndMediaAtomic(entry, newMediaRecords);
   if (replacedMediaIds.length > 0) {
-    invalidateThumbCache(replacedMediaIds);
+    invalidateMediaUrlCache(replacedMediaIds, { immediate: true });
   }
 }
 
@@ -425,7 +428,7 @@ export async function deleteEntriesAndMedia(
   }
   await tx.done;
 
-  invalidateThumbCache(mediaIdsToDelete);
+  invalidateThumbCache(mediaIdsToDelete, { immediate: true });
   return { deletedEntries: entryIds.length, deletedMedia: mediaIdsToDelete.length };
 }
 
@@ -435,10 +438,106 @@ export async function deleteEntry(entryId: string): Promise<void> {
 
 export async function saveMedia(record: MediaRecord): Promise<void> {
   assertValidMediaRecord(record);
+  const nextRecord: MediaRecord = {
+    ...record,
+    meta: {
+      ...record.meta,
+      rev: Date.now(),
+    },
+  };
   const db = await getDB();
-  await db.put('media', record);
-  invalidateThumbCache([record.id]);
+  await db.put('media', nextRecord);
+  invalidateMediaUrlCache([record.id], { immediate: false });
   void requestPersistentStorage();
+}
+
+/**
+ * Неразрушающее обновление фильтров/тонов (например, «Чистая тушь», яркость, контраст):
+ * не трогает fullBlob/thumbBlob и не отзывает ObjectURL — обновляет только meta.editState
+ * и синхронно уведомляет кэш/UI.
+ */
+export async function saveMediaEditStateOnly(
+  mediaId: string,
+  editState: PhotoEditState,
+  entryId?: string
+): Promise<MediaRecord['meta']> {
+  const db = await getDB();
+  const tx = db.transaction(entryId ? ['media', 'entries'] : ['media'], 'readwrite');
+  const mediaStore = tx.objectStore('media');
+  const existing = await mediaStore.get(mediaId);
+  if (!existing) {
+    throw new Error('Файл изображения не найден в IndexedDB');
+  }
+  const nextMeta: MediaRecord['meta'] = {
+    ...existing.meta,
+    editState: { ...editState },
+  };
+  await mediaStore.put({
+    ...existing,
+    meta: nextMeta,
+  });
+
+  if (entryId) {
+    const entryStore = tx.objectStore('entries');
+    const entry = await entryStore.get(entryId);
+    if (entry) {
+      await entryStore.put({ ...entry, updatedAt: Date.now() });
+    }
+  }
+
+  await tx.done;
+  updateMediaMetaInCache(mediaId, nextMeta);
+  return nextMeta;
+}
+
+/**
+ * Атомарно сохраняет запечённые геометрические правки (поворот, кадрирование, перспектива)
+ * с проверкой размеров Blob, обновлением версии rev и отложенной инвалидацией старого ObjectURL.
+ */
+export async function saveMediaGeometryAtomic(
+  record: MediaRecord,
+  entryId?: string
+): Promise<MediaRecord> {
+  assertValidMediaRecord(record);
+  const nextRev = Math.max(Date.now(), (record.meta.rev ?? 0) + 1);
+  const nextRecord: MediaRecord = {
+    ...record,
+    meta: {
+      ...record.meta,
+      rev: nextRev,
+      geometryBaked: true,
+    },
+  };
+
+  const db = await getDB();
+  const tx = db.transaction(entryId ? ['media', 'entries'] : ['media'], 'readwrite');
+  const mediaStore = tx.objectStore('media');
+  void mediaStore.put(nextRecord);
+
+  if (entryId) {
+    const entryStore = tx.objectStore('entries');
+    const entry = await entryStore.get(entryId);
+    if (entry) {
+      void entryStore.put({ ...entry, updatedAt: Date.now() });
+    }
+  }
+  await tx.done;
+
+  const check = await db.get('media', nextRecord.id);
+  if (
+    !check ||
+    !(check.fullBlob instanceof Blob) ||
+    check.fullBlob.size <= 0 ||
+    !(check.thumbBlob instanceof Blob) ||
+    check.thumbBlob.size <= 0
+  ) {
+    throw new Error('Обновлённый файл не подтверждён при чтении из IndexedDB');
+  }
+
+  updateMediaMetaInCache(nextRecord.id, nextRecord.meta);
+  invalidateMediaUrlCache([nextRecord.id], { immediate: false });
+  void requestPersistentStorage();
+  return check;
 }
 
 export async function getMedia(id: string): Promise<MediaRecord | undefined> {

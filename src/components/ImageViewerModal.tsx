@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Brush, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import type { ReferenceAsset } from '../data/referenceAssets';
 import { TRADITION_META } from '../data/catalog';
-import { useMediaUrl } from '../hooks/useMediaUrl';
+import { useMediaUrlState } from '../hooks/useMediaUrl';
+import { buildImageCssFilter } from '../services/mediaUrlCache';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 
 export interface ImageViewerModalProps {
@@ -14,6 +15,8 @@ export interface ImageViewerModalProps {
   src?: string | null;
   /** Или mediaId из IndexedDB */
   mediaId?: string;
+  /** Опциональный ключ обновления */
+  refreshKey?: number;
   /** Или кастомный React-контент (например, ReferenceImage с fallback-заглушкой) */
   children?: React.ReactNode;
   /** Если передан эталон — показывает бейдж традиции и лицензию */
@@ -55,13 +58,15 @@ export function ImageViewerModal({
   subtitle,
   src,
   mediaId,
+  refreshKey = 0,
   children,
   asset,
   onClose,
   onCopyWork,
 }: ImageViewerModalProps) {
-  const mediaUrl = useMediaUrl(mediaId, 'full');
-  const resolvedSrc = src ?? mediaUrl ?? null;
+  const mediaState = useMediaUrlState(mediaId, 'full', refreshKey);
+  const resolvedSrc = src ?? mediaState.url ?? null;
+  const mediaFilter = !src && mediaId ? buildImageCssFilter(mediaState.meta?.editState) : undefined;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
@@ -379,6 +384,7 @@ export function ImageViewerModal({
               src={resolvedSrc}
               alt={title}
               draggable={false}
+              style={mediaFilter ? { filter: mediaFilter } : undefined}
               className="max-w-[94vw] max-h-[72dvh] w-auto h-auto object-contain rounded-xl shadow-2xl"
             />
           ) : children ? (

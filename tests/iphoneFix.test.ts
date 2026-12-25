@@ -80,13 +80,13 @@ test('isDemoEntry detects explicit isDemo, demo-* IDs, and all 6 historical samp
 
 test('computeConstrainedDimensions respects maxSide and 6MP iOS canvas area limit', () => {
   const full = computeConstrainedDimensions(4032, 3024, FULL_IMAGE_MAX_SIDE);
-  assert.equal(full.width, 1440);
-  assert.equal(full.height, 1080);
+  assert.equal(full.width, 1600);
+  assert.equal(full.height, 1200);
   assert.ok(full.width * full.height <= MAX_IOS_CANVAS_AREA);
 
   const thumb = computeConstrainedDimensions(4032, 3024, THUMB_IMAGE_MAX_SIDE);
-  assert.equal(thumb.width, 380);
-  assert.equal(thumb.height, 285);
+  assert.equal(thumb.width, 720);
+  assert.equal(thumb.height, 540);
 
   const giantSquare = computeConstrainedDimensions(4000, 4000, 4000);
   assert.ok(giantSquare.width * giantSquare.height <= MAX_IOS_CANVAS_AREA);

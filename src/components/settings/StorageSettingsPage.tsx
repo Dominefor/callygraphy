@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AppSettings, ImportLogEntry } from '../../types/models';
+import type { AppSettings, ImportLogEntry, PhotoQualityPreset } from '../../types/models';
 import { formatBytes, formatDateRu, formatShortDateRu, pluralize } from '../../utils/analytics';
 import {
   clearImportLogs,
@@ -28,13 +28,14 @@ import {
   testIndexedDbMediaRoundtrip,
 } from '../../utils/db';
 import { formatDetailedError, readFileToBufferedSource } from '../../utils/fileInspect';
-import { compressImageFile } from '../../utils/image';
+import { compressImageFile, PHOTO_QUALITY_PRESETS } from '../../utils/image';
 import { shareOrDownloadBlob } from '../../utils/studioExport';
 
 interface StorageSettingsPageProps {
   settings: AppSettings;
   breakdown: DetailedStorageBreakdown | null;
   importLogs: ImportLogEntry[];
+  onUpdateSettings: (next: AppSettings) => Promise<void>;
   onRefreshDiagnostics: () => Promise<void>;
   onDataImported: () => Promise<void>;
   onShowAllEntries: () => void;
@@ -52,6 +53,7 @@ export function StorageSettingsPage({
   settings,
   breakdown,
   importLogs,
+  onUpdateSettings,
   onRefreshDiagnostics,
   onDataImported,
   onShowAllEntries,
@@ -121,7 +123,7 @@ export function StorageSettingsPage({
       );
       setDiagLines([...lines]);
 
-      const compressed = await compressImageFile(buffered);
+      const compressed = await compressImageFile(buffered, settings.photoQuality ?? 'sharp');
       lines.push(
         `Декодирование + JPEG сжатие: OK (${compressed.width}×${compressed.height}, full=${formatBytes(compressed.fullBlob.size)}, thumb=${formatBytes(compressed.thumbBlob.size)})`
       );
@@ -469,6 +471,52 @@ export function StorageSettingsPage({
             <Upload size={17} />
             Импорт .zip
           </label>
+        </div>
+      </section>
+
+      {/* Качество новых фото */}
+      <section className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-3">
+        <div>
+          <h2 className="text-base font-semibold leading-tight">Качество новых фото</h2>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
+            Влияет на детализацию туши при добавлении новых листов; миниатюры сохраняются чёткими (720px).
+          </p>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {(['economy', 'sharp', 'max'] as PhotoQualityPreset[]).map((presetKey) => {
+            const preset = PHOTO_QUALITY_PRESETS[presetKey];
+            const active = (settings.photoQuality ?? 'sharp') === presetKey;
+            return (
+              <button
+                key={presetKey}
+                type="button"
+                aria-pressed={active}
+                onClick={() =>
+                  void onUpdateSettings({
+                    ...settings,
+                    photoQuality: presetKey,
+                  })
+                }
+                className={`min-h-[56px] p-2.5 rounded-2xl text-left border transition-colors flex flex-col justify-between ${
+                  active
+                    ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                    : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)]'
+                }`}
+              >
+                <span className="text-xs font-semibold leading-tight">
+                  {preset.label}
+                  {presetKey === 'sharp' && !active ? ' · реком.' : ''}
+                </span>
+                <span
+                  className={`text-[10px] tabular-nums mt-1 ${
+                    active ? 'text-white/90' : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  {preset.desc}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 

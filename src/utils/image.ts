@@ -1,4 +1,4 @@
-import type { PhotoEditState, Point2D } from '../types/models';
+import type { PhotoEditState, PhotoQualityPreset, Point2D } from '../types/models';
 import { formatDetailedError, type BufferedFileData } from './fileInspect';
 
 export const DEFAULT_EDIT_STATE: PhotoEditState = {
@@ -8,10 +8,20 @@ export const DEFAULT_EDIT_STATE: PhotoEditState = {
   brightness: 1,
 };
 
+export const PHOTO_QUALITY_PRESETS: Record<
+  PhotoQualityPreset,
+  { label: string; desc: string; maxSide: number; quality: number }
+> = {
+  economy: { label: 'Экономное', desc: '1280px · q 0.80', maxSide: 1280, quality: 0.8 },
+  sharp: { label: 'Чёткое', desc: '1600px · q 0.88', maxSide: 1600, quality: 0.88 },
+  max: { label: 'Максимальное', desc: '2048px · q 0.92', maxSide: 2048, quality: 0.92 },
+};
+
 /** Безопасный предел площади холста для iOS Safari WebKit (~6 Мп) */
 export const MAX_IOS_CANVAS_AREA = 6_000_000;
-export const FULL_IMAGE_MAX_SIDE = 1440;
-export const THUMB_IMAGE_MAX_SIDE = 380;
+export const FULL_IMAGE_MAX_SIDE = PHOTO_QUALITY_PRESETS.sharp.maxSide;
+export const THUMB_IMAGE_MAX_SIDE = 720;
+export const THUMB_IMAGE_QUALITY = 0.84;
 
 export function createId(prefix = 'id'): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -185,11 +195,14 @@ function describeDecodeError(nameRaw: string, typeRaw: string, err: unknown): Er
  * Сжимает одно изображение строго последовательно (без параллельных canvas в памяти):
  * 1) принимает File или уже буферизованный в памяти BufferedFileData
  * 2) пробует createImageBitmap(blob), при сбое — откат на <img> (ObjectURL -> FileReader DataURL)
- * 3) рендерит и кодирует full (<=1440px, JPEG 0.82), затем очищает canvas
- * 4) рендерит и кодирует thumb (<=380px, JPEG 0.72), затем очищает canvas
+ * 3) рендерит и кодирует full по пресету качества (по умолчанию «Чёткое»: <=1600px, JPEG 0.88)
+ * 4) рендерит и кодирует thumb (<=720px, JPEG 0.84), затем очищает canvas
  * 5) проверяет ненулевой размер обоих Blob и закрывает ImageBitmap.
  */
-export async function compressImageFile(input: File | BufferedFileData): Promise<{
+export async function compressImageFile(
+  input: File | BufferedFileData,
+  qualityPreset: PhotoQualityPreset = 'sharp'
+): Promise<{
   thumbBlob: Blob;
   fullBlob: Blob;
   width: number;
@@ -203,6 +216,8 @@ export async function compressImageFile(input: File | BufferedFileData): Promise
   if (!blob || blob.size <= 0) {
     throw new Error(`Файл «${fileName}» пустой (0 байт).`);
   }
+
+  const preset = PHOTO_QUALITY_PRESETS[qualityPreset] ?? PHOTO_QUALITY_PRESETS.sharp;
 
   let bitmap: ImageBitmap | null = null;
   let imgEl: HTMLImageElement | null = null;
@@ -243,17 +258,17 @@ export async function compressImageFile(input: File | BufferedFileData): Promise
   let thumbCanvas: HTMLCanvasElement | null = null;
 
   try {
-    // Шаг 1: Full canvas -> JPEG 0.82 -> немедленное освобождение памяти
-    fullCanvas = drawResizedSource(source, srcW, srcH, FULL_IMAGE_MAX_SIDE);
+    // Шаг 1: Full canvas по выбранному пресету -> немедленное освобождение памяти
+    fullCanvas = drawResizedSource(source, srcW, srcH, preset.maxSide);
     const outW = fullCanvas.width;
     const outH = fullCanvas.height;
-    const fullBlob = await canvasToJpegBlob(fullCanvas, 0.82);
+    const fullBlob = await canvasToJpegBlob(fullCanvas, preset.quality);
     releaseCanvas(fullCanvas);
     fullCanvas = null;
 
-    // Шаг 2: Thumb canvas -> JPEG 0.72 -> немедленное освобождение памяти
+    // Шаг 2: Retina-чёткий Thumb canvas (<=720px, JPEG 0.84) -> немедленное освобождение памяти
     thumbCanvas = drawResizedSource(source, srcW, srcH, THUMB_IMAGE_MAX_SIDE);
-    const thumbBlob = await canvasToJpegBlob(thumbCanvas, 0.72);
+    const thumbBlob = await canvasToJpegBlob(thumbCanvas, THUMB_IMAGE_QUALITY);
     releaseCanvas(thumbCanvas);
     thumbCanvas = null;
 
@@ -413,8 +428,9 @@ export function applyPerspectiveWarp(
 }
 
 /**
- * Обратимый фильтр «Чистая тушь»: отбеливает жёлтый/теневой фон бумаги
- * и усиливает глубину туши, сохраняя красные печати!
+ * Неразрушающий фильтр «Чистая тушь» для Canvas-экспорта (коллаж / анимация / сравнение),
+ * математически идентичный CSS-фильтру UI:
+ * `grayscale(1) contrast(1.42 * contrast) brightness(1.06 * brightness)`.
  */
 export function applyCleanInkToCanvas(
   canvas: HTMLCanvasElement,
@@ -422,31 +438,14 @@ export function applyCleanInkToCanvas(
   contrast = 1,
   brightness = 1
 ): void {
-  if (!cleanInk && contrast === 1 && brightness === 1) return;
-  const ctx = canvas.getContext('2d')!;
+  if (!cleanInk && Math.abs(contrast - 1) <= 0.001 && Math.abs(brightness - 1) <= 0.001) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = imgData.data;
 
-  let paperWhite = 225;
-  if (cleanInk) {
-    const hist = new Uint32Array(256);
-    const step = Math.max(1, Math.floor(data.length / (4 * 8000)));
-    let total = 0;
-    for (let i = 0; i < data.length; i += 4 * step) {
-      const lum = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-      hist[lum]++;
-      total++;
-    }
-    let acc = 0;
-    const target = total * 0.85;
-    for (let v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (acc >= target) {
-        paperWhite = Math.max(150, Math.min(248, v));
-        break;
-      }
-    }
-  }
+  const effContrast = cleanInk ? 1.42 * contrast : contrast;
+  const effBrightness = cleanInk ? 1.06 * brightness : brightness;
 
   for (let i = 0; i < data.length; i += 4) {
     let r = data[i];
@@ -454,36 +453,28 @@ export function applyCleanInkToCanvas(
     let b = data[i + 2];
 
     if (cleanInk) {
-      const isRedSeal = r > 125 && r - g > 48 && r - b > 45;
-      if (isRedSeal) {
-        r = Math.min(255, r * 1.05);
-        g = g * 0.86;
-        b = b * 0.86;
-      } else {
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        const norm = lum / paperWhite;
-        let mapped: number;
-        if (norm >= 0.84) {
-          mapped = 250 + Math.min(5, (norm - 0.84) * 28);
-        } else if (norm <= 0.34) {
-          mapped = Math.max(6, norm * 165);
-        } else {
-          const t = (norm - 0.34) / 0.5;
-          mapped = 56 + Math.pow(t, 0.82) * 194;
-        }
-        r = mapped;
-        g = Math.max(0, mapped - 1);
-        b = Math.max(0, mapped - 2);
-      }
+      // ITU-R BT.709 luminance — совпадает со стандартом CSS grayscale(1)
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = lum;
+      g = lum;
+      b = lum;
     }
 
-    r = (r * brightness - 128) * contrast + 128;
-    g = (g * brightness - 128) * contrast + 128;
-    b = (b * brightness - 128) * contrast + 128;
+    if (Math.abs(effContrast - 1) > 0.001) {
+      r = Math.max(0, Math.min(255, (r - 128) * effContrast + 128));
+      g = Math.max(0, Math.min(255, (g - 128) * effContrast + 128));
+      b = Math.max(0, Math.min(255, (b - 128) * effContrast + 128));
+    }
 
-    data[i] = Math.max(0, Math.min(255, r));
-    data[i + 1] = Math.max(0, Math.min(255, g));
-    data[i + 2] = Math.max(0, Math.min(255, b));
+    if (Math.abs(effBrightness - 1) > 0.001) {
+      r = Math.max(0, Math.min(255, r * effBrightness));
+      g = Math.max(0, Math.min(255, g * effBrightness));
+      b = Math.max(0, Math.min(255, b * effBrightness));
+    }
+
+    data[i] = Math.round(r);
+    data[i + 1] = Math.round(g);
+    data[i + 2] = Math.round(b);
   }
 
   ctx.putImageData(imgData, 0, 0);
@@ -491,18 +482,27 @@ export function applyCleanInkToCanvas(
 
 /**
  * Полный обратимый рендер фото (поворот, перспектива, кроп, «Чистая тушь», яркость/контраст).
- * Исходник fullBlob никогда не перезаписывается!
+ * Если геометрия уже запечена в Blob (`geometryBaked: true`), применяет только цвет/тушь.
  */
 export async function renderEditedCanvas(
   blob: Blob,
   editState: PhotoEditState,
-  options?: { overrideCleanInk?: boolean; maxSide?: number }
+  options?: {
+    overrideCleanInk?: boolean;
+    maxSide?: number;
+    geometryBaked?: boolean;
+    skipFilters?: boolean;
+  }
 ): Promise<HTMLCanvasElement> {
   const img = await loadImageFromBlob(blob);
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
+  if (srcW <= 0 || srcH <= 0) {
+    throw new Error('Нулевые размеры изображения при рендере');
+  }
 
-  const rot = editState.rotate || 0;
+  const applyGeom = !options?.geometryBaked;
+  const rot = applyGeom ? editState.rotate || 0 : 0;
   const swap = rot === 90 || rot === 270;
   const baseW = swap ? srcH : srcW;
   const baseH = swap ? srcW : srcH;
@@ -518,7 +518,11 @@ export async function renderEditedCanvas(
   let canvas = document.createElement('canvas');
   canvas.width = rw;
   canvas.height = rh;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    releaseCanvas(canvas);
+    throw new Error('Не удалось инициализировать 2D-контекст Canvas');
+  }
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, rw, rh);
   ctx.save();
@@ -531,25 +535,78 @@ export async function renderEditedCanvas(
   }
   ctx.restore();
 
-  if (editState.perspective) {
+  if (applyGeom && editState.perspective) {
     const warped = applyPerspectiveWarp(canvas, editState.perspective, maxSide);
     releaseCanvas(canvas);
     canvas = warped;
-  } else if (editState.crop) {
+  } else if (applyGeom && editState.crop) {
     const { x, y, w, h } = editState.crop;
-    const cx = Math.round(x * canvas.width);
-    const cy = Math.round(y * canvas.height);
-    const cw = Math.max(16, Math.round(w * canvas.width));
-    const ch = Math.max(16, Math.round(h * canvas.height));
+    const cx = Math.max(0, Math.min(canvas.width - 16, Math.round(x * canvas.width)));
+    const cy = Math.max(0, Math.min(canvas.height - 16, Math.round(y * canvas.height)));
+    const cw = Math.max(16, Math.min(canvas.width - cx, Math.round(w * canvas.width)));
+    const ch = Math.max(16, Math.min(canvas.height - cy, Math.round(h * canvas.height)));
     const cropped = document.createElement('canvas');
     cropped.width = cw;
     cropped.height = ch;
-    cropped.getContext('2d')!.drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    const cctx = cropped.getContext('2d');
+    if (!cctx) {
+      releaseCanvas(cropped);
+      releaseCanvas(canvas);
+      throw new Error('Не удалось инициализировать Canvas при кадрировании');
+    }
+    cctx.drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
     releaseCanvas(canvas);
     canvas = cropped;
   }
 
-  const useCleanInk = options?.overrideCleanInk ?? editState.cleanInk;
-  applyCleanInkToCanvas(canvas, useCleanInk, editState.contrast ?? 1, editState.brightness ?? 1);
+  if (!options?.skipFilters) {
+    const useCleanInk = options?.overrideCleanInk ?? editState.cleanInk;
+    applyCleanInkToCanvas(canvas, useCleanInk, editState.contrast ?? 1, editState.brightness ?? 1);
+  }
   return canvas;
+}
+
+/**
+ * Запекает геометрию (поворот, кадрирование, перспективу) в новые fullBlob и thumbBlob
+ * без применения деструктивных фильтров туши/цвета (они остаются в editState).
+ */
+export async function bakeGeometryToBlobs(
+  sourceBlob: Blob,
+  editState: PhotoEditState,
+  qualityPreset: PhotoQualityPreset = 'sharp'
+): Promise<{ fullBlob: Blob; thumbBlob: Blob; width: number; height: number }> {
+  const preset = PHOTO_QUALITY_PRESETS[qualityPreset] ?? PHOTO_QUALITY_PRESETS.sharp;
+  let fullCanvas: HTMLCanvasElement | null = null;
+  let thumbCanvas: HTMLCanvasElement | null = null;
+
+  try {
+    fullCanvas = await renderEditedCanvas(sourceBlob, editState, {
+      maxSide: preset.maxSide,
+      geometryBaked: false,
+      skipFilters: true,
+    });
+    const width = fullCanvas.width;
+    const height = fullCanvas.height;
+    const fullBlob = await canvasToJpegBlob(fullCanvas, preset.quality);
+
+    thumbCanvas = drawResizedSource(fullCanvas, width, height, THUMB_IMAGE_MAX_SIDE);
+    const thumbBlob = await canvasToJpegBlob(thumbCanvas, THUMB_IMAGE_QUALITY);
+
+    releaseCanvas(fullCanvas);
+    fullCanvas = null;
+    releaseCanvas(thumbCanvas);
+    thumbCanvas = null;
+
+    if (!(fullBlob instanceof Blob) || fullBlob.size <= 0) {
+      throw new Error('Не удалось сохранить fullBlob (0 байт)');
+    }
+    if (!(thumbBlob instanceof Blob) || thumbBlob.size <= 0) {
+      throw new Error('Не удалось сохранить thumbBlob (0 байт)');
+    }
+
+    return { fullBlob, thumbBlob, width, height };
+  } finally {
+    releaseCanvas(fullCanvas);
+    releaseCanvas(thumbCanvas);
+  }
 }

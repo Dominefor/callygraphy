@@ -137,6 +137,7 @@ export function SettingsView({
             settings={settings}
             breakdown={breakdown}
             importLogs={importLogs}
+            onUpdateSettings={onUpdateSettings}
             onRefreshDiagnostics={refreshDiagnostics}
             onDataImported={onDataImported}
             onShowAllEntries={onShowAllEntries}

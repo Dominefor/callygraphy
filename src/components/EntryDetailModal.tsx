@@ -22,6 +22,7 @@ import type {
   PeekTarget,
   PhotoEditState,
   PhotoItem,
+  StudioCompareTarget,
   StyleProfile,
   Tradition,
 } from '../types/models';
@@ -30,7 +31,8 @@ import {
   deleteEntry,
   getMaterialOptions,
   saveEntry,
-  saveMedia,
+  saveMediaEditStateOnly,
+  saveMediaGeometryAtomic,
   updateEntryAndMediaAtomic,
 } from '../utils/db';
 import {
@@ -38,23 +40,38 @@ import {
   readFileToBufferedSource,
   type BufferedFileData,
 } from '../utils/fileInspect';
-import { compressImageFile, createId, DEFAULT_EDIT_STATE } from '../utils/image';
+import {
+  bakeGeometryToBlobs,
+  compressImageFile,
+  createId,
+  DEFAULT_EDIT_STATE,
+} from '../utils/image';
 import { formatDateRu } from '../utils/analytics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { FrameEditorModal } from './FrameEditorModal';
 import { ImageViewerModal } from './ImageViewerModal';
 import { MediaThumb } from './MediaThumb';
 
+function geometryStatesEqual(a: PhotoEditState, b: PhotoEditState): boolean {
+  if ((a.rotate ?? 0) !== (b.rotate ?? 0)) return false;
+  if (JSON.stringify(a.crop ?? null) !== JSON.stringify(b.crop ?? null)) return false;
+  if (JSON.stringify(a.perspective ?? null) !== JSON.stringify(b.perspective ?? null)) return false;
+  return true;
+}
+
 interface EntryDetailModalProps {
   entry: JournalEntry;
   masters: MasterProfile[];
   styles: StyleProfile[];
   settings: AppSettings;
+  compareCandidateKey?: string | null;
   onClose: () => void;
   onUpdated: (entry: JournalEntry) => void;
   onDeleted: (entryId: string) => void;
   onPeek: (target: PeekTarget) => void;
-  onComparePair: (entryId: string) => void;
+  onComparePair: (entryId: string, photoId?: string) => void;
+  onSelectForCompare?: (target: StudioCompareTarget) => void;
+  onCompareWithReference?: (entryId: string, photoId?: string) => void;
 }
 
 export function EntryDetailModal({
@@ -62,11 +79,14 @@ export function EntryDetailModal({
   masters,
   styles,
   settings,
+  compareCandidateKey,
   onClose,
   onUpdated,
   onDeleted,
   onPeek,
   onComparePair,
+  onSelectForCompare,
+  onCompareWithReference,
 }: EntryDetailModalProps) {
   const [photoIdx, setPhotoIdx] = useState(() =>
     Math.max(0, entry.photos.findIndex((p) => p.id === entry.coverPhotoId))
@@ -75,6 +95,7 @@ export function EntryDetailModal({
   const [splitPos, setSplitPos] = useState(50);
   const [refreshKey, setRefreshKey] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [inkUpdating, setInkUpdating] = useState(false);
   const [viewerTarget, setViewerTarget] = useState<{
     mediaId: string;
     title: string;
@@ -91,6 +112,7 @@ export function EntryDetailModal({
   const meta = TRADITION_META[entry.tradition];
   const visibleMasters = masters.filter((m) => m.tradition === entry.tradition);
   const visibleStyles = styles.filter((s) => s.tradition === entry.tradition);
+  const qualityPreset = settings.photoQuality ?? 'sharp';
 
   const patchEntry = async (patch: Partial<JournalEntry>) => {
     const next: JournalEntry = { ...entry, ...patch, updatedAt: Date.now() };
@@ -99,25 +121,56 @@ export function EntryDetailModal({
   };
 
   const handleToggleCleanInk = async () => {
-    if (!activeMedia) return;
-    const nextState: PhotoEditState = {
-      ...DEFAULT_EDIT_STATE,
-      ...activeMedia.meta.editState,
-      cleanInk: !activeMedia.meta.editState.cleanInk,
-    };
-    await saveMedia({
-      ...activeMedia,
-      meta: { ...activeMedia.meta, editState: nextState },
-    });
-    setRefreshKey((k) => k + 1);
+    if (!activeMedia || inkUpdating) return;
+    setInkUpdating(true);
+    try {
+      const nextState: PhotoEditState = {
+        ...DEFAULT_EDIT_STATE,
+        ...activeMedia.meta.editState,
+        cleanInk: !activeMedia.meta.editState.cleanInk,
+      };
+      await saveMediaEditStateOnly(activeMedia.id, nextState, entry.id);
+      setRefreshKey((k) => k + 1);
+    } finally {
+      setInkUpdating(false);
+    }
   };
 
   const handleSaveFrameEdit = async (nextState: PhotoEditState) => {
     if (!activeMedia) return;
-    await saveMedia({
-      ...activeMedia,
-      meta: { ...activeMedia.meta, editState: nextState },
-    });
+    const prevState: PhotoEditState = {
+      ...DEFAULT_EDIT_STATE,
+      ...activeMedia.meta.editState,
+    };
+    const sameGeometry =
+      Boolean(activeMedia.meta.geometryBaked || !activeMedia.originalFullBlob) &&
+      geometryStatesEqual(prevState, nextState);
+
+    if (sameGeometry) {
+      await saveMediaEditStateOnly(activeMedia.id, nextState, entry.id);
+      setRefreshKey((k) => k + 1);
+      return;
+    }
+
+    const originalFullBlob = activeMedia.originalFullBlob ?? activeMedia.fullBlob;
+    const baked = await bakeGeometryToBlobs(originalFullBlob, nextState, qualityPreset);
+    await saveMediaGeometryAtomic(
+      {
+        ...activeMedia,
+        originalFullBlob,
+        fullBlob: baked.fullBlob,
+        thumbBlob: baked.thumbBlob,
+        meta: {
+          ...activeMedia.meta,
+          width: baked.width,
+          height: baked.height,
+          editState: nextState,
+          geometryBaked: true,
+        },
+      },
+      entry.id
+    );
+    onUpdated({ ...entry, updatedAt: Date.now() });
     setRefreshKey((k) => k + 1);
   };
 
@@ -136,7 +189,7 @@ export function EntryDetailModal({
       const buffered = await readFileToBufferedSource(file);
       e.target.value = '';
       setUploadStatus(`Сжимаю образец (${buffered.detectedFormat})...`);
-      const compressed = await compressImageFile(buffered);
+      const compressed = await compressImageFile(buffered, qualityPreset);
       const mediaId = createId('ref');
       const mediaRec: MediaRecord = {
         id: mediaId,
@@ -228,7 +281,7 @@ export function EntryDetailModal({
         setUploadStatus(`Сжатие ${i + 1} из ${bufferedList.length}: ${buffered.name}...`);
         await new Promise((r) => setTimeout(r, 0));
         try {
-          const compressed = await compressImageFile(buffered);
+          const compressed = await compressImageFile(buffered, qualityPreset);
           const mediaId = createId('media');
           mediaRecords.push({
             id: mediaId,
@@ -566,9 +619,15 @@ export function EntryDetailModal({
                   idx === photoIdx ? 'border-[#FF4D4D]' : 'border-transparent opacity-75'
                 }`}
               >
-                <MediaThumb mediaId={p.mediaId} alt={`Лист ${idx + 1}`} refreshKey={refreshKey} className="w-full h-full" />
+                <MediaThumb
+                  mediaId={p.mediaId}
+                  alt={`Лист ${idx + 1}`}
+                  refreshKey={refreshKey}
+                  compactError
+                  className="w-full h-full"
+                />
                 {entry.coverPhotoId === p.id && (
-                  <span className="absolute bottom-0.5 inset-x-0.5 text-[9px] font-semibold text-center bg-black/65 text-white rounded">
+                  <span className="absolute bottom-0.5 inset-x-0.5 z-10 text-[9px] font-semibold text-center bg-black/75 backdrop-blur-[2px] text-white rounded px-1">
                     Обл.
                   </span>
                 )}
@@ -590,8 +649,9 @@ export function EntryDetailModal({
               <>
                 <button
                   type="button"
+                  disabled={inkUpdating}
                   onClick={() => void handleToggleCleanInk()}
-                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
                     activeMedia?.meta.editState.cleanInk
                       ? 'bg-[#F5BC2D] text-[#070102]'
                       : 'bg-[var(--surface)] text-[var(--text)]'
@@ -629,11 +689,34 @@ export function EntryDetailModal({
             )}
             <button
               type="button"
-              onClick={() => onComparePair(entry.id)}
-              className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+              onClick={() => {
+                if (onSelectForCompare && activePhoto) {
+                  onSelectForCompare({ entryId: entry.id, photoId: activePhoto.id });
+                } else {
+                  onComparePair(entry.id, activePhoto?.id);
+                }
+              }}
+              className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
+                compareCandidateKey === `${entry.id}:${activePhoto?.id ?? ''}`
+                  ? 'bg-[#FF4D4D] text-white'
+                  : 'bg-[var(--surface)] text-[var(--text)]'
+              }`}
             >
-              Сравнить в Студии
+              {compareCandidateKey === `${entry.id}:${activePhoto?.id ?? ''}`
+                ? 'Выбран А · Снять'
+                : compareCandidateKey
+                ? 'Сравнить как Б'
+                : 'Сравнить в Студии'}
             </button>
+            {entry.referencePhotoId && onCompareWithReference && (
+              <button
+                type="button"
+                onClick={() => onCompareWithReference(entry.id, activePhoto?.id)}
+                className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium"
+              >
+                Сравнить с образцом
+              </button>
+            )}
           </div>
         </div>
 
@@ -890,6 +973,7 @@ export function EntryDetailModal({
       {viewerTarget && (
         <ImageViewerModal
           mediaId={viewerTarget.mediaId}
+          refreshKey={refreshKey}
           title={viewerTarget.title}
           subtitle={viewerTarget.subtitle}
           onClose={() => setViewerTarget(null)}

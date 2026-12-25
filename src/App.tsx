@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { ArrowLeftRight, Plus, X } from 'lucide-react';
 import { INITIAL_STYLES, TRADITION_META } from './data/catalog';
 import type {
   AppSettings,
@@ -9,6 +9,7 @@ import type {
   MainTab,
   MasterProfile,
   PeekTarget,
+  StudioCompareTarget,
   StudioPrefill,
   Tradition,
 } from './types/models';
@@ -36,10 +37,12 @@ import {
 } from './utils/fileInspect';
 import { createId } from './utils/image';
 import type { SettingsSubpageId } from './utils/settingsSummary';
+import { orderComparePairByDate } from './utils/studioFilters';
 import { isDemoEntry } from './utils/demoDetector';
 import { UmeFlowerMark } from './components/brand/UmeFlowerMark';
 import { TraditionFlowerBadge } from './components/brand/TraditionFlowerBadge';
 import { BottomNav } from './components/BottomNav';
+import { MediaImage } from './components/MediaImage';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { JournalView } from './components/JournalView';
 import { StudioView } from './components/StudioView';
@@ -86,6 +89,7 @@ export default function App() {
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [peekTarget, setPeekTarget] = useState<PeekTarget | null>(null);
+  const [compareCandidate, setCompareCandidate] = useState<StudioCompareTarget | null>(null);
 
   const autostart = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -336,6 +340,54 @@ export default function App() {
     handleSelectTab('studio');
   };
 
+  const handleSelectForCompare = (target: StudioCompareTarget) => {
+    if (
+      compareCandidate &&
+      compareCandidate.entryId === target.entryId &&
+      (compareCandidate.photoId ?? '') === (target.photoId ?? '')
+    ) {
+      setCompareCandidate(null);
+      return;
+    }
+
+    if (!compareCandidate) {
+      setCompareCandidate(target);
+      setSelectedEntryId(null);
+      return;
+    }
+
+    const entryA = entries.find((e) => e.id === compareCandidate.entryId);
+    const entryB = entries.find((e) => e.id === target.entryId);
+    if (!entryA || !entryB) {
+      setCompareCandidate(target);
+      setSelectedEntryId(null);
+      return;
+    }
+
+    const [earlier, later] = orderComparePairByDate(
+      { date: entryA.date, createdAt: entryA.createdAt, target: compareCandidate },
+      { date: entryB.date, createdAt: entryB.createdAt, target }
+    );
+
+    setCompareCandidate(null);
+    setSelectedEntryId(null);
+    handleLaunchStudio({
+      tab: 'compare',
+      compareTargets: [earlier.target, later.target],
+      compareSource: 'twoEntries',
+    });
+  };
+
+  const handleCompareWithReference = (entryId: string, photoId?: string) => {
+    setCompareCandidate(null);
+    setSelectedEntryId(null);
+    handleLaunchStudio({
+      tab: 'compare',
+      compareTargets: [{ entryId, photoId }, { entryId, photoId }],
+      compareSource: 'workVsRef',
+    });
+  };
+
   const handleCopyWork = (prefill: AddEntryPrefill) => {
     setAddPrefill(prefill);
     setAddOpen(true);
@@ -372,6 +424,9 @@ export default function App() {
     if (selectedEntryId && entryIds.includes(selectedEntryId)) {
       setSelectedEntryId(null);
     }
+    if (compareCandidate && entryIds.includes(compareCandidate.entryId)) {
+      setCompareCandidate(null);
+    }
     setJournalToast({
       message: `Удалено записей: ${res.deletedEntries} (файлов фото: ${res.deletedMedia}).`,
     });
@@ -384,6 +439,19 @@ export default function App() {
   };
 
   const selectedEntry = entries.find((e) => e.id === selectedEntryId) ?? null;
+  const compareCandidateEntry = compareCandidate
+    ? entries.find((e) => e.id === compareCandidate.entryId) ?? null
+    : null;
+  const compareCandidatePhoto = compareCandidateEntry
+    ? (compareCandidate?.photoId
+        ? compareCandidateEntry.photos.find((p) => p.id === compareCandidate.photoId)
+        : undefined) ??
+      compareCandidateEntry.photos.find((p) => p.id === compareCandidateEntry.coverPhotoId) ??
+      compareCandidateEntry.photos[0]
+    : undefined;
+  const compareCandidateKey = compareCandidate
+    ? `${compareCandidate.entryId}:${compareCandidate.photoId ?? ''}`
+    : null;
 
   if (!ready) {
     return (
@@ -566,11 +634,13 @@ export default function App() {
             styles={INITIAL_STYLES}
             filter={filter}
             forceFeedNonce={forceFeedNonce}
+            compareCandidate={compareCandidate}
             onChangeFilter={setFilter}
             onOpenEntry={(entry) => setSelectedEntryId(entry.id)}
             onOpenAdd={() => setAddOpen(true)}
             onPeek={setPeekTarget}
             onLaunchStudio={handleLaunchStudio}
+            onSelectForCompare={handleSelectForCompare}
             onDeleteEntries={handleDeleteEntries}
             onDeleteDemoEntries={handleDeleteDemoEntries}
           />
@@ -616,6 +686,44 @@ export default function App() {
         )}
       </main>
 
+      {compareCandidate && compareCandidateEntry && activeTab !== 'studio' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(4.6rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-40 p-2.5 rounded-2xl bg-[var(--bg)]/95 backdrop-blur-md border border-[#FF4D4D]/60 shadow-lg flex items-center gap-2.5 animate-fade"
+        >
+          <div className="relative w-9 h-11 rounded-lg overflow-hidden bg-[var(--surface)] shrink-0">
+            <MediaImage
+              mediaId={compareCandidatePhoto?.mediaId}
+              alt=""
+              compactError
+              className="w-full h-full object-cover"
+            />
+            <span className="absolute top-0.5 left-0.5 px-1 rounded bg-[#FF4D4D] text-white text-[9px] font-bold leading-tight">
+              А
+            </span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-[var(--text)] flex items-center gap-1.5">
+              <ArrowLeftRight size={13} className="text-[#FF4D4D] shrink-0" />
+              <span className="truncate">
+                Выбрана 1-я ({formatShortDateRu(compareCandidateEntry.date)})
+              </span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] truncate">
+              Нажмите «Сравнить» на 2-й работе
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCompareCandidate(null)}
+            className="shrink-0 min-h-[36px] px-2.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-xs font-semibold text-[var(--text)]"
+          >
+            Отмена
+          </button>
+        </div>
+      )}
+
       <BottomNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -645,23 +753,20 @@ export default function App() {
           masters={masters}
           styles={INITIAL_STYLES}
           settings={settings}
+          compareCandidateKey={compareCandidateKey}
           onClose={() => setSelectedEntryId(null)}
           onUpdated={(next) =>
             setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
           }
           onDeleted={(id) => {
             setEntries((prev) => prev.filter((e) => e.id !== id));
+            if (compareCandidate?.entryId === id) setCompareCandidate(null);
             void refreshAll();
           }}
           onPeek={setPeekTarget}
-          onComparePair={(id) => {
-            setSelectedEntryId(null);
-            const other = entries.find((e) => e.id !== id);
-            handleLaunchStudio({
-              tab: 'compare',
-              comparePair: other ? [other.id, id] : [id, id],
-            });
-          }}
+          onSelectForCompare={handleSelectForCompare}
+          onCompareWithReference={handleCompareWithReference}
+          onComparePair={(id, photoId) => handleSelectForCompare({ entryId: id, photoId })}
         />
       )}
 

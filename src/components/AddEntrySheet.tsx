@@ -315,7 +315,7 @@ export function AddEntrySheet({
         await yieldUiFrame();
 
         try {
-          const compressed = await compressImageFile(b);
+          const compressed = await compressImageFile(b, settings.photoQuality ?? 'sharp');
           totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
           const mediaId = createId('media');
           const exif = readPhotoDateFromBuffered(b);
@@ -379,7 +379,7 @@ export function AddEntrySheet({
             const refFile = new File([refBlob], 'reference.jpg', {
               type: refBlob.type || 'image/jpeg',
             });
-            const refCompressed = await compressImageFile(refFile);
+            const refCompressed = await compressImageFile(refFile, settings.photoQuality ?? 'sharp');
             referencePhotoId = createId('ref');
             mediaRecords.push({
               id: referencePhotoId,
@@ -555,7 +555,7 @@ export function AddEntrySheet({
           await yieldUiFrame();
 
           try {
-            const compressed = await compressImageFile(it.fileData);
+            const compressed = await compressImageFile(it.fileData, settings.photoQuality ?? 'sharp');
             totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
             const mediaId = createId('media');
             mediaRecords.push({

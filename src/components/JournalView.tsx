@@ -17,6 +17,7 @@ import type {
   JournalEntry,
   MasterProfile,
   PeekTarget,
+  StudioCompareTarget,
   StudioPrefill,
   StyleProfile,
   Tradition,
@@ -43,11 +44,13 @@ interface JournalViewProps {
   styles: StyleProfile[];
   filter: EntryFilter;
   forceFeedNonce?: number;
+  compareCandidate?: StudioCompareTarget | null;
   onChangeFilter: (next: EntryFilter) => void;
   onOpenEntry: (entry: JournalEntry) => void;
   onOpenAdd: () => void;
   onPeek: (target: PeekTarget) => void;
   onLaunchStudio: (prefill: StudioPrefill) => void;
+  onSelectForCompare?: (target: StudioCompareTarget) => void;
   onDeleteEntries: (entryIds: string[]) => Promise<void>;
   onDeleteDemoEntries: () => Promise<void>;
 }
@@ -60,11 +63,13 @@ export function JournalView({
   styles,
   filter,
   forceFeedNonce = 0,
+  compareCandidate = null,
   onChangeFilter,
   onOpenEntry,
   onOpenAdd,
   onPeek,
   onLaunchStudio,
+  onSelectForCompare,
   onDeleteEntries,
   onDeleteDemoEntries,
 }: JournalViewProps) {
@@ -182,9 +187,11 @@ export function JournalView({
 
   const singleTradition = filter.traditions.length === 1 ? filter.traditions[0] : 'all';
 
+  const getCoverPhoto = (entry: JournalEntry) =>
+    entry.photos.find((p) => p.id === entry.coverPhotoId) ?? entry.photos[0];
+
   const getCoverMediaId = (entry: JournalEntry): string | undefined => {
-    const cover = entry.photos.find((p) => p.id === entry.coverPhotoId) ?? entry.photos[0];
-    return cover?.mediaId;
+    return getCoverPhoto(entry)?.mediaId;
   };
 
   const toggleCardSelection = (id: string) => {
@@ -220,7 +227,8 @@ export function JournalView({
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const renderEntryCard = (entry: JournalEntry) => {
-    const coverMediaId = getCoverMediaId(entry);
+    const coverPhoto = getCoverPhoto(entry);
+    const coverMediaId = coverPhoto?.mediaId;
     const tMeta = TRADITION_META[entry.tradition];
     const entryMasters = entry.masterIds
       .map((id) => masters.find((m) => m.id === id))
@@ -228,12 +236,17 @@ export function JournalView({
     const styleObj = styles.find((s) => s.id === entry.styleId);
     const isSelected = selectedSet.has(entry.id);
     const isDemo = isDemoEntry(entry);
+    const isCompareA = Boolean(
+      compareCandidate &&
+        compareCandidate.entryId === entry.id &&
+        (compareCandidate.photoId ?? '') === (coverPhoto?.id ?? '')
+    );
 
     return (
       <article
         key={entry.id}
         className={`group rounded-2xl bg-[var(--surface)] overflow-hidden border flex flex-col transition-all ${
-          selectMode && isSelected
+          (selectMode && isSelected) || isCompareA
             ? 'border-[#FF4D4D] ring-2 ring-[#FF4D4D]/30'
             : 'border-[var(--divider)]'
         }`}
@@ -249,6 +262,8 @@ export function JournalView({
         >
           <MediaThumb
             mediaId={coverMediaId}
+            variant="full"
+            lazy
             alt={entry.monument || `Лист от ${entry.date}`}
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
@@ -280,7 +295,13 @@ export function JournalView({
             </span>
           )}
 
-          {!selectMode && isDemo && (
+          {!selectMode && isCompareA && (
+            <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-lg bg-[#FF4D4D] text-white text-xs font-bold flex items-center justify-center shadow-sm">
+              А
+            </span>
+          )}
+
+          {!selectMode && !isCompareA && isDemo && (
             <span className="absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-medium">
               Пример
             </span>
@@ -347,6 +368,31 @@ export function JournalView({
             <p className="text-xs text-[var(--text-muted)] line-clamp-2 leading-relaxed">
               {entry.note}
             </p>
+          )}
+
+          {onSelectForCompare && !selectMode && (
+            <div className="pt-1 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => onSelectForCompare({ entryId: entry.id, photoId: coverPhoto?.id })}
+                aria-pressed={isCompareA}
+                aria-label={
+                  isCompareA
+                    ? `Снять выбор А: ${entry.monument || formatShortDateRu(entry.date)}`
+                    : compareCandidate
+                    ? `Сравнить как Б: ${entry.monument || formatShortDateRu(entry.date)}`
+                    : `Сравнить: ${entry.monument || formatShortDateRu(entry.date)}`
+                }
+                className={`min-h-[36px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                  isCompareA
+                    ? 'bg-[#FF4D4D] text-white'
+                    : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
+                }`}
+              >
+                <ArrowLeftRight size={13} />
+                {isCompareA ? 'Выбран А · Снять' : compareCandidate ? 'Сравнить как Б' : 'Сравнить'}
+              </button>
+            </div>
           )}
         </div>
       </article>
@@ -1038,31 +1084,63 @@ export function JournalView({
               </button>
             </div>
             <div className="space-y-2">
-              {selectedDayEntries.list.map((e) => (
-                <button
-                  key={e.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedDayEntries(null);
-                    onOpenEntry(e);
-                  }}
-                  className="w-full p-2.5 rounded-2xl bg-[var(--surface)] flex items-center gap-3 text-left"
-                >
-                  <MediaThumb
-                    mediaId={getCoverMediaId(e)}
-                    alt=""
-                    className="w-12 h-14 rounded-lg shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">
-                      {e.monument || TRADITION_META[e.tradition].label}
-                    </div>
-                    <div className="text-xs text-[var(--text-muted)]">
-                      {e.photos.length} {pluralize(e.photos.length, 'лист', 'листа', 'листов')}
-                    </div>
+              {selectedDayEntries.list.map((e) => {
+                const dayCover = getCoverPhoto(e);
+                const isDayCompareA = Boolean(
+                  compareCandidate &&
+                    compareCandidate.entryId === e.id &&
+                    (compareCandidate.photoId ?? '') === (dayCover?.id ?? '')
+                );
+                return (
+                  <div
+                    key={e.id}
+                    className={`w-full p-2 rounded-2xl bg-[var(--surface)] border flex items-center gap-2 ${
+                      isDayCompareA ? 'border-[#FF4D4D]' : 'border-transparent'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDayEntries(null);
+                        onOpenEntry(e);
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-left p-0.5 rounded-xl"
+                    >
+                      <MediaThumb
+                        mediaId={dayCover?.mediaId}
+                        alt=""
+                        className="w-12 h-14 rounded-lg shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">
+                          {e.monument || TRADITION_META[e.tradition].label}
+                        </div>
+                        <div className="text-xs text-[var(--text-muted)]">
+                          {e.photos.length} {pluralize(e.photos.length, 'лист', 'листа', 'листов')}
+                        </div>
+                      </div>
+                    </button>
+                    {onSelectForCompare && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDayEntries(null);
+                          onSelectForCompare({ entryId: e.id, photoId: dayCover?.id });
+                        }}
+                        aria-pressed={isDayCompareA}
+                        className={`shrink-0 min-h-[40px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 ${
+                          isDayCompareA
+                            ? 'bg-[#FF4D4D] text-white'
+                            : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)]'
+                        }`}
+                      >
+                        <ArrowLeftRight size={13} />
+                        {isDayCompareA ? 'А · Снять' : compareCandidate ? 'Как Б' : 'Сравнить'}
+                      </button>
+                    )}
                   </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

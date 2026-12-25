@@ -1,4 +1,4 @@
-import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, canEncodeVideo } from 'mediabunny';
+import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
 import type { AspectFormat, SealProfile, Tradition } from '../types/models';
 import { createSealPrng, generateSealSpeckles, hashSealSeed } from '../components/brand/SealStamp';
 import { computeCollageLayout, formatShortDateRu, getCollageAspectSize } from './analytics';
@@ -452,23 +452,81 @@ export function drawAnimationScene(
   }
 }
 
+export type GifQualityPreset = 'light' | 'medium' | 'high' | 'ultra';
+
+export const GIF_QUALITY_PRESETS: Record<
+  GifQualityPreset,
+  {
+    label: string;
+    shortLabel: string;
+    desc: string;
+    baseSide: number;
+    maxColors: number;
+    quantFormat: 'rgb444' | 'rgb565';
+  }
+> = {
+  light: {
+    label: 'Лёгкий (для VK / Telegram)',
+    shortLabel: 'Лёгкий (VK / TG)',
+    desc: 'до 480px · 64 цвета · плавный автоплей',
+    baseSide: 480,
+    maxColors: 64,
+    quantFormat: 'rgb444',
+  },
+  medium: {
+    label: 'Средний',
+    shortLabel: 'Средний',
+    desc: 'до 640px · 128 цветов',
+    baseSide: 640,
+    maxColors: 128,
+    quantFormat: 'rgb444',
+  },
+  high: {
+    label: 'Высокий (архив)',
+    shortLabel: 'Высокий (архив)',
+    desc: 'до 800px · 256 цветов',
+    baseSide: 800,
+    maxColors: 256,
+    quantFormat: 'rgb565',
+  },
+  ultra: {
+    label: 'Сильное сжатие',
+    shortLabel: 'До 400px / 48 цв.',
+    desc: 'до 400px · 48 цветов · минимальный вес',
+    baseSide: 400,
+    maxColors: 48,
+    quantFormat: 'rgb444',
+  },
+};
+
+function makeEvenSize(rawW: number, rawH: number): { w: number; h: number } {
+  const w = Math.max(2, rawW % 2 === 0 ? rawW : rawW - 1);
+  const h = Math.max(2, rawH % 2 === 0 ? rawH : rawH - 1);
+  return { w, h };
+}
+
 /**
  * 100% офлайн экспорт GIF с помощью gifenc.
+ * По умолчанию использует пресет 'light' (480px, 64 цвета, rgb444, чётные стороны),
+ * обеспечивающий лёгкий вес для автоплея в VK и Telegram.
  */
 export async function exportAnimationGif(
   frames: AnimationFrameInput[],
   config: AnimationRenderConfig,
   delayMs: number,
   crossfade: boolean,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  qualityPreset: GifQualityPreset = 'light'
 ): Promise<Blob> {
   if (frames.length === 0) throw new Error('Выберите хотя бы 1 кадр');
 
+  const preset = GIF_QUALITY_PRESETS[qualityPreset] ?? GIF_QUALITY_PRESETS.light;
   const mod = await import('gifenc');
   const api = typeof mod.GIFEncoder === 'function' ? mod : mod.default;
   const gif = api.GIFEncoder();
 
-  const { w, h } = getCollageAspectSize(config.format, 540);
+  const rawSize = getCollageAspectSize(config.format, preset.baseSide);
+  const { w, h } = makeEvenSize(rawSize.w, rawSize.h);
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -499,11 +557,12 @@ export async function exportAnimationGif(
     const item = stepItems[i];
     drawAnimationScene(ctx, w, h, item.a, item.b, item.blend, config);
     const { data } = ctx.getImageData(0, 0, w, h);
-    const palette = api.quantize(data, 256);
-    const index = api.applyPalette(data, palette);
+    const palette = api.quantize(data, preset.maxColors, { format: preset.quantFormat });
+    const index = api.applyPalette(data, palette, preset.quantFormat);
     gif.writeFrame(index, w, h, {
       palette,
-      delay: item.delay,
+      delay: Math.max(20, item.delay),
+      dispose: 2,
       repeat: 0,
     });
     if (onProgress) onProgress(Math.round(((i + 1) / stepItems.length) * 100));
@@ -515,9 +574,8 @@ export async function exportAnimationGif(
 }
 
 /**
- * Экспорт MP4 через mediabunny + WebCodecs (CanvasSource / Mp4OutputFormat).
- * Если WebCodecs H.264 недоступен, выполняет аккуратный fallback на MediaRecorder
- * или возвращает понятное сообщение с рекомендацией GIF.
+ * Экспорт MP4 через mediabunny + WebCodecs (CanvasSource / Mp4OutputFormat с fastStart).
+ * Оптимальный битрейт ~1.1 Mbps даёт лёгкие файлы для VK, Telegram и сторис.
  */
 export async function exportAnimationMp4(
   frames: AnimationFrameInput[],
@@ -542,19 +600,19 @@ export async function exportAnimationMp4(
   try {
     supportsWebCodecsAvc =
       typeof VideoEncoder !== 'undefined' &&
-      (await canEncodeVideo('avc', { width: w, height: h, bitrate: 2_500_000 }));
+      (await canEncodeVideo('avc', { width: w, height: h, bitrate: 1_100_000 }));
   } catch {
     supportsWebCodecsAvc = false;
   }
 
   if (supportsWebCodecsAvc) {
     const output = new Output({
-      format: new Mp4OutputFormat(),
+      format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
       target: new BufferTarget(),
     });
     const source = new CanvasSource(canvas, {
       codec: 'avc',
-      quality: QUALITY_HIGH,
+      bitrate: 1_100_000,
     });
     output.addVideoTrack(source);
     await output.start();
@@ -720,9 +778,23 @@ export async function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> 
   });
 }
 
+export function resolveExportMimeType(filename: string, rawType?: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (rawType && rawType !== 'application/octet-stream') return rawType;
+  return 'image/png';
+}
+
 export async function shareOrDownloadBlob(blob: Blob, filename: string): Promise<'shared' | 'downloaded'> {
+  const mime = resolveExportMimeType(filename, blob.type);
+  const typedBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+
   try {
-    const file = new File([blob], filename, { type: blob.type });
+    const file = new File([typedBlob], filename, { type: mime });
     if (
       typeof navigator !== 'undefined' &&
       typeof navigator.canShare === 'function' &&
@@ -739,7 +811,7 @@ export async function shareOrDownloadBlob(blob: Blob, filename: string): Promise
     }
   }
 
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(typedBlob);
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;

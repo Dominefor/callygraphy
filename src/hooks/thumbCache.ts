@@ -1,30 +1,12 @@
-export const thumbUrlCache = new Map<string, string>();
+import { invalidateMediaUrlCache } from '../services/mediaUrlCache';
 
 /**
- * Сбрасывает и освобождает ObjectURL в кэше миниатюр при удалении или очистке хранилища.
+ * Сбрасывает и освобождает ObjectURL в кэше при изменении или удалении медиа.
+ * По умолчанию используется отложенный revoke, а при удалении — немедленный.
  */
-export function invalidateThumbCache(mediaIds?: string[]): void {
-  if (!mediaIds) {
-    for (const url of thumbUrlCache.values()) {
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // Ignore
-      }
-    }
-    thumbUrlCache.clear();
-    return;
-  }
-
-  for (const id of mediaIds) {
-    const existing = thumbUrlCache.get(id);
-    if (existing) {
-      try {
-        URL.revokeObjectURL(existing);
-      } catch {
-        // Ignore
-      }
-      thumbUrlCache.delete(id);
-    }
-  }
+export function invalidateThumbCache(
+  mediaIds?: string[],
+  options?: { immediate?: boolean }
+): void {
+  invalidateMediaUrlCache(mediaIds, { immediate: options?.immediate ?? true });
 }
