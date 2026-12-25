@@ -1,5 +1,6 @@
 import type { MediaRecord, PhotoEditState } from '../types/models';
 import { getMedia } from '../utils/db';
+import { mediaFieldToBlob } from '../utils/mediaStorage';
 
 export type MediaVariant = 'thumb' | 'full';
 
@@ -38,6 +39,7 @@ export function buildImageCssFilter(
 ): string | undefined {
   if (!editState && overrideCleanInk === undefined) return undefined;
   const cleanInk = overrideCleanInk ?? Boolean(editState?.cleanInk);
+  const autoPaper = !cleanInk && Boolean(editState?.autoPaper);
   const contrast = editState?.contrast ?? 1;
   const brightness = editState?.brightness ?? 1;
 
@@ -45,6 +47,13 @@ export function buildImageCssFilter(
     const c = Number((1.42 * contrast).toFixed(3));
     const b = Number((1.06 * brightness).toFixed(3));
     return `grayscale(1) contrast(${c}) brightness(${b})`;
+  }
+
+  if (autoPaper) {
+    // Gently brighten warm/grey lamp paper while keeping ink deep and red seal vibrant
+    const c = Number((1.16 * contrast).toFixed(3));
+    const b = Number((1.1 * brightness).toFixed(3));
+    return `contrast(${c}) brightness(${b}) saturate(1.06)`;
   }
 
   const parts: string[] = [];
@@ -269,24 +278,31 @@ export async function acquireMediaUrl(
     }
 
     const fallbackVariant: MediaVariant = variant === 'full' ? 'thumb' : 'full';
-    const candidates: Array<{ variant: MediaVariant; raw: Blob | undefined }> = [
-      { variant, raw: variant === 'full' ? rec.fullBlob : rec.thumbBlob },
-      { variant: fallbackVariant, raw: fallbackVariant === 'full' ? rec.fullBlob : rec.thumbBlob },
+    const mime = rec.meta.mimeType || 'image/jpeg';
+    const getVariantRaw = (v: MediaVariant): ArrayBuffer | Blob | undefined =>
+      v === 'full'
+        ? rec.fullBuffer ?? rec.fullBlob
+        : rec.thumbBuffer ?? rec.thumbBlob;
+
+    const candidates: Array<{ variant: MediaVariant; raw: ArrayBuffer | Blob | undefined }> = [
+      { variant, raw: getVariantRaw(variant) },
+      { variant: fallbackVariant, raw: getVariantRaw(fallbackVariant) },
     ];
 
     let lastErr: unknown = null;
     for (const cand of candidates) {
-      if (!(cand.raw instanceof Blob) || cand.raw.size <= 0) continue;
-      // Сначала пробуем прямой Blob (если не запрошена принудительная материализация),
-      // затем резервную копию через arrayBuffer() для iOS WebKit.
-      const attempts = options?.forceMaterialize ? [true] : [false, true];
-      for (const materialize of attempts) {
-        try {
-          const safeBlob = await ensureReadableMediaBlob(
-            cand.raw,
-            rec.meta.mimeType || 'image/jpeg',
-            materialize
-          );
+      if (!cand.raw) continue;
+      try {
+        const directBlob = mediaFieldToBlob(cand.raw, cand.variant === 'thumb' ? 'image/jpeg' : mime);
+        if (!directBlob || directBlob.size <= 0) continue;
+
+        const isArrayBufferSource = !(cand.raw instanceof Blob);
+        const attempts =
+          isArrayBufferSource || !options?.forceMaterialize ? [false] : [true];
+        for (const materialize of attempts) {
+          const safeBlob = isArrayBufferSource
+            ? directBlob
+            : await ensureReadableMediaBlob(directBlob, mime, materialize);
           const url = URL.createObjectURL(safeBlob);
           const snapshot: MediaUrlSnapshot = {
             url,
@@ -298,8 +314,27 @@ export async function acquireMediaUrl(
             urlCache.set(cacheKey, snapshot);
           }
           return snapshot;
-        } catch (err) {
-          lastErr = err;
+        }
+      } catch (err) {
+        lastErr = err;
+        // Try materializing legacy Blob if direct slice failed
+        if (cand.raw instanceof Blob) {
+          try {
+            const safeBlob = await ensureReadableMediaBlob(cand.raw, mime, true);
+            const url = URL.createObjectURL(safeBlob);
+            const snapshot: MediaUrlSnapshot = {
+              url,
+              meta: rec.meta,
+              resolvedVariant: cand.variant,
+            };
+            urlCache.set(actualKey, snapshot);
+            if (cacheKey !== actualKey) {
+              urlCache.set(cacheKey, snapshot);
+            }
+            return snapshot;
+          } catch (matErr) {
+            lastErr = matErr;
+          }
         }
       }
     }

@@ -7,10 +7,11 @@ import {
   FileImage,
   FolderInput,
   Images,
+  RotateCw,
   Square,
   X,
 } from 'lucide-react';
-import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { getTraditionMetaOrNull, TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import type {
   AddEntryPrefill,
   AppSettings,
@@ -77,9 +78,10 @@ interface BulkDraftItem {
   uncertain: boolean;
   source: 'exif' | 'lastModified' | 'today';
   selected: boolean;
-  tradition: Tradition;
+  tradition: Tradition | null;
   masterId: string;
   styleId: string;
+  pendingRotate: 0 | 90 | 180 | 270;
 }
 
 interface ImportProgressState {
@@ -139,9 +141,9 @@ export function AddEntrySheet({
   const [prefillRefPath, setPrefillRefPath] = useState<string | undefined>(undefined);
   const [prefillRefTitle, setPrefillRefTitle] = useState<string | undefined>(undefined);
 
-  // Bulk import draft state
+  // Bulk import draft state (default tradition = null — «Не указана»)
   const [bulkItems, setBulkItems] = useState<BulkDraftItem[]>([]);
-  const [batchTradition, setBatchTradition] = useState<Tradition>('china');
+  const [batchTradition, setBatchTradition] = useState<Tradition | null>(null);
   const [batchMasterId, setBatchMasterId] = useState('');
   const [batchStyleId, setBatchStyleId] = useState('');
 
@@ -150,7 +152,7 @@ export function AddEntrySheet({
 
   useEffect(() => {
     if (open && prefill) {
-      setTradition(prefill.tradition);
+      setTradition(prefill.tradition ?? settings.defaultTraditions[0] ?? 'china');
       setMasterIds(prefill.masterId ? [prefill.masterId] : []);
       setStyleId(prefill.styleId ?? '');
       setMonument(prefill.monument ?? '');
@@ -160,7 +162,7 @@ export function AddEntrySheet({
       setBatchMasterId(prefill.masterId ?? '');
       setBatchStyleId(prefill.styleId ?? '');
     }
-  }, [open, prefill]);
+  }, [open, prefill, settings.defaultTraditions]);
 
   // Реагируем на файлы, выбранные через постоянные корневые <input className="sr-only">
   useEffect(() => {
@@ -218,9 +220,10 @@ export function AddEntrySheet({
           uncertain: exif.uncertain,
           source: exif.source,
           selected: true,
-          tradition: settings.defaultTraditions[0] ?? 'china',
+          tradition: null,
           masterId: '',
           styleId: '',
+          pendingRotate: 0,
         };
       });
       items.sort((a, b) => a.date.localeCompare(b.date));
@@ -246,8 +249,8 @@ export function AddEntrySheet({
   const materials = getMaterialOptions(settings);
   const visibleMasters = masters.filter((m) => m.tradition === tradition);
   const visibleStyles = styles.filter((s) => s.tradition === tradition);
-  const batchMasters = masters.filter((m) => m.tradition === batchTradition);
-  const batchStyles = styles.filter((s) => s.tradition === batchTradition);
+  const batchMasters = batchTradition ? masters.filter((m) => m.tradition === batchTradition) : masters;
+  const batchStyles = batchTradition ? styles.filter((s) => s.tradition === batchTradition) : styles;
 
   const clearDraftMedia = () => {
     previews.forEach((u) => URL.revokeObjectURL(u));
@@ -316,13 +319,17 @@ export function AddEntrySheet({
 
         try {
           const compressed = await compressImageFile(b, settings.photoQuality ?? 'sharp');
-          totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
+          const [thumbBuffer, fullBuffer] = await Promise.all([
+            compressed.thumbBlob.arrayBuffer(),
+            compressed.fullBlob.arrayBuffer(),
+          ]);
+          totalCompressedBytes += fullBuffer.byteLength + thumbBuffer.byteLength;
           const mediaId = createId('media');
           const exif = readPhotoDateFromBuffered(b);
           mediaRecords.push({
             id: mediaId,
-            thumbBlob: compressed.thumbBlob,
-            fullBlob: compressed.fullBlob,
+            thumbBuffer,
+            fullBuffer,
             meta: {
               width: compressed.width,
               height: compressed.height,
@@ -380,11 +387,15 @@ export function AddEntrySheet({
               type: refBlob.type || 'image/jpeg',
             });
             const refCompressed = await compressImageFile(refFile, settings.photoQuality ?? 'sharp');
+            const [refThumbBuf, refFullBuf] = await Promise.all([
+              refCompressed.thumbBlob.arrayBuffer(),
+              refCompressed.fullBlob.arrayBuffer(),
+            ]);
             referencePhotoId = createId('ref');
             mediaRecords.push({
               id: referencePhotoId,
-              thumbBlob: refCompressed.thumbBlob,
-              fullBlob: refCompressed.fullBlob,
+              thumbBuffer: refThumbBuf,
+              fullBuffer: refFullBuf,
               meta: {
                 width: refCompressed.width,
                 height: refCompressed.height,
@@ -500,6 +511,40 @@ export function AddEntrySheet({
     );
   };
 
+  const clearSelectedTags = () => {
+    setBulkItems((prev) =>
+      prev.map((it) =>
+        it.selected
+          ? {
+              ...it,
+              tradition: null,
+              masterId: '',
+              styleId: '',
+            }
+          : it
+      )
+    );
+  };
+
+  const rotateSelectedBulk = () => {
+    setBulkItems((prev) =>
+      prev.map((it) =>
+        it.selected
+          ? { ...it, pendingRotate: (((it.pendingRotate + 90) % 360) as 0 | 90 | 180 | 270) }
+          : it
+      )
+    );
+  };
+
+  const selectByMonth = () => {
+    const firstSelected = bulkItems.find((i) => i.selected) ?? bulkItems[0];
+    if (!firstSelected) return;
+    const ym = firstSelected.date.slice(0, 7);
+    setBulkItems((prev) =>
+      prev.map((it) => ({ ...it, selected: it.date.slice(0, 7) === ym }))
+    );
+  };
+
   const saveBulkEntries = async () => {
     const selected = bulkItems.filter((it) => it.selected);
     if (selected.length === 0) {
@@ -556,22 +601,31 @@ export function AddEntrySheet({
 
           try {
             const compressed = await compressImageFile(it.fileData, settings.photoQuality ?? 'sharp');
-            totalCompressedBytes += compressed.fullBlob.size + compressed.thumbBlob.size;
+            const [thumbBuffer, fullBuffer] = await Promise.all([
+              compressed.thumbBlob.arrayBuffer(),
+              compressed.fullBlob.arrayBuffer(),
+            ]);
+            totalCompressedBytes += fullBuffer.byteLength + thumbBuffer.byteLength;
             const mediaId = createId('media');
             mediaRecords.push({
               id: mediaId,
-              thumbBlob: compressed.thumbBlob,
-              fullBlob: compressed.fullBlob,
+              thumbBuffer,
+              fullBuffer,
               meta: {
                 width: compressed.width,
                 height: compressed.height,
                 originalExifDate: it.source === 'exif' ? it.date : undefined,
                 dateUncertain: it.uncertain,
-                editState: { ...DEFAULT_EDIT_STATE },
+                editState: { ...DEFAULT_EDIT_STATE, rotate: it.pendingRotate },
                 mimeType: 'image/jpeg',
               },
             });
-            photos.push({ id: createId('photo'), mediaId, addedAt: now });
+            photos.push({
+              id: createId('photo'),
+              mediaId,
+              addedAt: now,
+              ...(it.pendingRotate ? { editState: { rotate: it.pendingRotate } } : {}),
+            });
             savedPhotosCount++;
           } catch (err) {
             errors.push({
@@ -1072,25 +1126,61 @@ export function AddEntrySheet({
               <div className="text-xs font-semibold text-[var(--text-muted)]">
                 Пакетная разметка для отмеченных ({bulkItems.filter((i) => i.selected).length})
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <select
-                  value={batchTradition}
-                  onChange={(e) => {
-                    setBatchTradition(e.target.value as Tradition);
+              <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Традиция для пакета">
+                <button
+                  type="button"
+                  aria-pressed={batchTradition === null}
+                  onClick={() => {
+                    setBatchTradition(null);
                     setBatchMasterId('');
                     setBatchStyleId('');
                   }}
-                  className="min-h-[44px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs text-[var(--text)]"
+                  className={`min-h-[40px] px-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                    batchTradition === null
+                      ? 'bg-[var(--text)] text-[var(--bg)]'
+                      : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text-muted)]'
+                  }`}
                 >
-                  {TRADITIONS_ORDER.map((t) => (
-                    <option key={t} value={t}>
-                      {TRADITION_META[t].label}
-                    </option>
-                  ))}
-                </select>
+                  Не указывать
+                </button>
+                {TRADITIONS_ORDER.map((t) => {
+                  const active = batchTradition === t;
+                  const meta = TRADITION_META[t];
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setBatchTradition(t);
+                        setBatchMasterId('');
+                        setBatchStyleId('');
+                      }}
+                      style={active ? { backgroundColor: meta.color, color: '#070102' } : undefined}
+                      className={`min-h-[40px] px-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                        active
+                          ? ''
+                          : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)]'
+                      }`}
+                    >
+                      {meta.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select
                   value={batchMasterId}
-                  onChange={(e) => setBatchMasterId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setBatchMasterId(nextId);
+                    if (nextId) {
+                      const picked = masters.find((m) => m.id === nextId);
+                      if (picked) {
+                        setBatchTradition(picked.tradition);
+                      }
+                    }
+                  }}
                   className="min-h-[44px] px-2.5 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs text-[var(--text)]"
                 >
                   <option value="">Без мастера</option>
@@ -1113,11 +1203,11 @@ export function AddEntrySheet({
                   ))}
                 </select>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={applyBatchTags}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold"
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold"
                 >
                   Применить к отмеченным
                 </button>
@@ -1129,9 +1219,31 @@ export function AddEntrySheet({
                       return prev.map((i) => ({ ...i, selected: !allSel }));
                     })
                   }
-                  className="min-h-[40px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-medium"
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-medium"
                 >
                   {bulkItems.every((i) => i.selected) ? 'Снять все' : 'Выбрать все'}
+                </button>
+                <button
+                  type="button"
+                  onClick={selectByMonth}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-medium"
+                >
+                  Выделить по месяцу
+                </button>
+                <button
+                  type="button"
+                  onClick={rotateSelectedBulk}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-medium inline-flex items-center gap-1"
+                >
+                  <RotateCw size={13} />
+                  Повернуть выбранные ↻
+                </button>
+                <button
+                  type="button"
+                  onClick={clearSelectedTags}
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-medium"
+                >
+                  Снять метки
                 </button>
               </div>
             </div>
@@ -1139,6 +1251,7 @@ export function AddEntrySheet({
             <div className="space-y-2 max-h-[38vh] overflow-y-auto pr-1">
               {bulkItems.map((it) => {
                 const mName = masters.find((m) => m.id === it.masterId)?.name;
+                const tMeta = getTraditionMetaOrNull(it.tradition);
                 return (
                   <button
                     key={it.id}
@@ -1155,11 +1268,18 @@ export function AddEntrySheet({
                         : 'border-[var(--divider)] opacity-60'
                     }`}
                   >
-                    <img
-                      src={it.previewUrl}
-                      alt={it.fileData.name}
-                      className="w-12 h-14 rounded-lg object-cover shrink-0"
-                    />
+                    <div className="w-12 h-14 rounded-lg overflow-hidden shrink-0 bg-[var(--surface-2)]">
+                      <img
+                        src={it.previewUrl}
+                        alt={it.fileData.name}
+                        style={
+                          it.pendingRotate
+                            ? { transform: `rotate(${it.pendingRotate}deg)` }
+                            : undefined
+                        }
+                        className="w-full h-full object-cover transition-transform"
+                      />
+                    </div>
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium tabular-nums truncate">
                         {formatDateRu(it.date)}
@@ -1168,9 +1288,14 @@ export function AddEntrySheet({
                         )}
                       </div>
                       <div className="text-xs text-[var(--text-muted)] flex items-center gap-1.5 mt-0.5 truncate">
-                        <TraditionFlowerBadge tradition={it.tradition} size={14} />
-                        <span>{TRADITION_META[it.tradition].label}</span>
+                        {it.tradition ? (
+                          <TraditionFlowerBadge tradition={it.tradition} size={14} />
+                        ) : (
+                          <span className="w-2.5 h-2.5 rounded-full bg-[var(--surface-2)] border border-[var(--divider-strong)] shrink-0" />
+                        )}
+                        <span>{tMeta.label}</span>
                         {mName && <span>· {mName}</span>}
+                        {it.pendingRotate > 0 && <span>· {it.pendingRotate}°</span>}
                         <span className="opacity-70">· {formatBytes(it.fileData.size)}</span>
                       </div>
                     </div>

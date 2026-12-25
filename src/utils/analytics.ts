@@ -7,6 +7,7 @@ export interface EntryFilter {
   monumentQuery: string;
   onlyFavorites: boolean;
   onlyNeedsReview: boolean;
+  onlyUnsorted?: boolean;
 }
 
 export const EMPTY_FILTER: EntryFilter = {
@@ -16,7 +17,12 @@ export const EMPTY_FILTER: EntryFilter = {
   monumentQuery: '',
   onlyFavorites: false,
   onlyNeedsReview: false,
+  onlyUnsorted: false,
 };
+
+export function isUnsortedEntry(entry: Pick<JournalEntry, 'tradition' | 'masterIds'>): boolean {
+  return entry.tradition === null || entry.masterIds.length === 0;
+}
 
 export function getActiveTraditionTheme(traditions: Tradition[]): Tradition | 'all' {
   return traditions.length === 1 ? traditions[0] : 'all';
@@ -27,7 +33,12 @@ export function filterEntries(entries: JournalEntry[], filter: EntryFilter): Jou
   return entries.filter((entry) => {
     if (filter.onlyFavorites && !entry.favorite) return false;
     if (filter.onlyNeedsReview && !entry.needsReview) return false;
-    if (filter.traditions.length > 0 && !filter.traditions.includes(entry.tradition)) return false;
+    if (filter.onlyUnsorted && !isUnsortedEntry(entry)) return false;
+    if (filter.traditions.length > 0) {
+      if (entry.tradition === null || !filter.traditions.includes(entry.tradition)) {
+        return false;
+      }
+    }
     if (filter.masterIds.length > 0) {
       const hasMatch = entry.masterIds.some((id) => filter.masterIds.includes(id));
       if (!hasMatch) return false;

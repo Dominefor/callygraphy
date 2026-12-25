@@ -5,6 +5,14 @@ export type SealStyle = 'zhuwen' | 'baiwen';
 export type MainTab = 'journal' | 'studio' | 'reference' | 'settings';
 export type StudioSubTab = 'collage' | 'animation' | 'compare';
 export type AspectFormat = '1:1' | '4:5' | '9:16' | '16:9';
+export type AnimationTransitionStyle =
+  | 'cut'
+  | 'inkFade'
+  | 'scroll'
+  | 'verticalRoll'
+  | 'pageFlip'
+  | 'cardFlip'
+  | 'brushWipe';
 
 export type SealPasteColor = '#A82424' | '#FF4D4D' | '#852B25';
 export type SealBorderStyle = 'thin' | 'double' | 'bold';
@@ -35,9 +43,11 @@ export interface CropRect {
 
 export interface PhotoEditState {
   rotate: 0 | 90 | 180 | 270;
+  tiltDeg?: number; // -15 .. +15 fine leveling angle
   crop?: CropRect;
   perspective?: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL
   cleanInk: boolean;
+  autoPaper?: boolean; // gentle background neutralization keeping ink & red seal hue
   contrast: number; // 0.6 .. 1.8 (default 1.0)
   brightness: number; // 0.6 .. 1.5 (default 1.0)
 }
@@ -47,14 +57,20 @@ export interface PhotoItem {
   mediaId: string;
   addedAt: number;
   caption?: string;
+  editState?: Partial<PhotoEditState>;
 }
 
 export type PhotoQualityPreset = 'economy' | 'sharp' | 'max';
 
 export interface MediaRecord {
   id: string;
-  thumbBlob: Blob;
-  fullBlob: Blob;
+  /** Primary ArrayBuffer storage (WebKit Bug #188438 safe — never store Blob/File in IDB) */
+  thumbBuffer?: ArrayBuffer;
+  fullBuffer?: ArrayBuffer;
+  originalFullBuffer?: ArrayBuffer;
+  /** Legacy Blob fields kept optional strictly for backwards-compatible reading & migration */
+  thumbBlob?: Blob;
+  fullBlob?: Blob;
   originalFullBlob?: Blob;
   meta: {
     width: number;
@@ -80,7 +96,7 @@ export interface JournalEntry {
   dateUncertain?: boolean;
   createdAt: number;
   updatedAt: number;
-  tradition: Tradition;
+  tradition: Tradition | null;
   masterIds: string[];
   styleId: string;
   monument: string;
@@ -209,6 +225,12 @@ export interface AppSettings {
     ink: string[];
   };
   sampleEntriesLoaded?: boolean;
+  readerFontSize?: 14 | 16 | 18;
+  bookmarks?: {
+    masters: string[];
+    works: string[];
+    styles: string[];
+  };
 }
 
 export interface StudioCompareTarget {
@@ -228,7 +250,7 @@ export interface StudioPrefill {
 }
 
 export interface AddEntryPrefill {
-  tradition: Tradition;
+  tradition: Tradition | null;
   masterId?: string;
   styleId?: string;
   monument?: string;

@@ -13,6 +13,13 @@ import type {
 } from '../types/models';
 import { formatBytes } from './analytics';
 import {
+  getMediaByteSize,
+  isLegacyBlobRecord,
+  type LegacyAwareMediaRecord,
+  mediaFieldToBlob,
+  normalizeMediaRecordForWrite,
+} from './mediaStorage';
+import {
   classifyStorageContents,
   type ClassifiedStorageSummary,
   computeMediaIdsToDeleteForEntries,
@@ -342,31 +349,57 @@ export async function saveEntry(entry: JournalEntry): Promise<void> {
   void requestPersistentStorage();
 }
 
-function assertValidMediaRecord(rec: MediaRecord): void {
-  if (!(rec.fullBlob instanceof Blob) || rec.fullBlob.size <= 0) {
-    throw new Error(`Пустой fullBlob для ${rec.id}`);
-  }
-  if (!(rec.thumbBlob instanceof Blob) || rec.thumbBlob.size <= 0) {
-    throw new Error(`Пустой thumbBlob для ${rec.id}`);
-  }
+async function prepareMediaRecordForIdb(rec: MediaRecord): Promise<MediaRecord> {
+  const mimeType = rec.meta?.mimeType || 'image/jpeg';
+  const normalized = await normalizeMediaRecordForWrite({
+    id: rec.id,
+    mimeType,
+    fullBuffer: rec.fullBuffer,
+    thumbBuffer: rec.thumbBuffer,
+    originalFullBuffer: rec.originalFullBuffer,
+    fullBlob: rec.fullBlob,
+    thumbBlob: rec.thumbBlob,
+    originalFullBlob: rec.originalFullBlob,
+    meta: rec.meta as unknown as Record<string, unknown>,
+  });
+  return {
+    id: normalized.id,
+    fullBuffer: normalized.fullBuffer,
+    thumbBuffer: normalized.thumbBuffer,
+    ...(normalized.originalFullBuffer
+      ? { originalFullBuffer: normalized.originalFullBuffer }
+      : {}),
+    meta: {
+      ...rec.meta,
+      mimeType: normalized.mimeType,
+    },
+  };
+}
+
+function isStoredMediaReadable(check: MediaRecord | undefined): boolean {
+  if (!check) return false;
+  const fullBytes = check.fullBuffer?.byteLength ?? check.fullBlob?.size ?? 0;
+  const thumbBytes = check.thumbBuffer?.byteLength ?? check.thumbBlob?.size ?? 0;
+  return fullBytes > 0 && thumbBytes > 0;
 }
 
 /**
- * Атомарно сохраняет запись и все её сжатые MediaRecord в ОДНОЙ короткой транзакции IndexedDB
- * (никаких await compress/fetch внутри транзакции — исключает TransactionInactiveError на iOS и осиротевшие media).
+ * Атомарно сохраняет запись и все её сжатые MediaRecord (строго в формате ArrayBuffer!)
+ * в ОДНОЙ короткой транзакции IndexedDB — без Blob/File и без async внутри транзакции.
  */
 export async function saveEntryAndMediaAtomic(
   entry: JournalEntry,
   mediaRecords: MediaRecord[]
 ): Promise<void> {
+  const preparedRecords: MediaRecord[] = [];
   for (const rec of mediaRecords) {
-    assertValidMediaRecord(rec);
+    preparedRecords.push(await prepareMediaRecordForIdb(rec));
   }
   const db = await getDB();
   const tx = db.transaction(['media', 'entries'], 'readwrite');
   const mediaStore = tx.objectStore('media');
   const entryStore = tx.objectStore('entries');
-  for (const rec of mediaRecords) {
+  for (const rec of preparedRecords) {
     void mediaStore.put(rec);
   }
   void entryStore.put(entry);
@@ -377,9 +410,9 @@ export async function saveEntryAndMediaAtomic(
   if (!savedEntry) {
     throw new Error('Запись не подтверждена при контрольном чтении из IndexedDB');
   }
-  for (const rec of mediaRecords) {
+  for (const rec of preparedRecords) {
     const check = await db.get('media', rec.id);
-    if (!check || !(check.fullBlob instanceof Blob) || check.fullBlob.size <= 0 || !(check.thumbBlob instanceof Blob) || check.thumbBlob.size <= 0) {
+    if (!isStoredMediaReadable(check)) {
       throw new Error(`Файл ${rec.id} не подтверждён при контрольном чтении из IndexedDB`);
     }
   }
@@ -437,34 +470,90 @@ export async function deleteEntry(entryId: string): Promise<void> {
 }
 
 export async function saveMedia(record: MediaRecord): Promise<void> {
-  assertValidMediaRecord(record);
-  const nextRecord: MediaRecord = {
+  const prepared = await prepareMediaRecordForIdb({
     ...record,
     meta: {
       ...record.meta,
       rev: Date.now(),
     },
-  };
+  });
   const db = await getDB();
-  await db.put('media', nextRecord);
-  invalidateMediaUrlCache([record.id], { immediate: false });
+  await db.put('media', prepared);
+  updateMediaMetaInCache(prepared.id, prepared.meta);
+  invalidateMediaUrlCache([prepared.id], { immediate: false });
   void requestPersistentStorage();
 }
 
 /**
- * Неразрушающее обновление фильтров/тонов (например, «Чистая тушь», яркость, контраст):
- * не трогает fullBlob/thumbBlob и не отзывает ObjectURL — обновляет только meta.editState
- * и синхронно уведомляет кэш/UI.
+ * Неразрушающее обновление фильтров/тонов (например, «Оригинал | Авто-бумага | Чистая тушь»):
+ * СТРОГО НЕ трогает objectStore('media') — сохраняет editState прямо на PhotoItem в entries
+ * и синхронно обновляет кэш метаданных для мгновенного переключения на iOS WebKit.
+ */
+export async function savePhotoEditStateOnEntry(
+  entryId: string,
+  photoId: string,
+  mediaId: string,
+  editState: PhotoEditState
+): Promise<JournalEntry> {
+  const db = await getDB();
+  const tx = db.transaction('entries', 'readwrite');
+  const entryStore = tx.objectStore('entries');
+  const entry = await entryStore.get(entryId);
+  if (!entry) {
+    throw new Error('Запись не найдена в IndexedDB');
+  }
+  const updatedEntry: JournalEntry = {
+    ...entry,
+    updatedAt: Date.now(),
+    photos: entry.photos.map((p) =>
+      p.id === photoId || p.mediaId === mediaId
+        ? { ...p, editState: { ...(p.editState ?? {}), ...editState } }
+        : p
+    ),
+  };
+  await entryStore.put(updatedEntry);
+  await tx.done;
+
+  const existingMeta = await db.get('media', mediaId).then((r) => r?.meta).catch(() => undefined);
+  if (existingMeta) {
+    updateMediaMetaInCache(mediaId, {
+      ...existingMeta,
+      editState: { ...existingMeta.editState, ...editState },
+    });
+  }
+  return updatedEntry;
+}
+
+/**
+ * Обратно совместимая обёртка: при наличии entryId — пишет только в entries, НЕ трогая media.
+ * Без entryId (например, отдельный портрет/образец) — пересохраняет запись строго в ArrayBuffer.
  */
 export async function saveMediaEditStateOnly(
   mediaId: string,
   editState: PhotoEditState,
-  entryId?: string
+  entryId?: string,
+  photoId?: string
 ): Promise<MediaRecord['meta']> {
+  if (entryId) {
+    const db = await getDB();
+    const entry = await db.get('entries', entryId);
+    const resolvedPhotoId =
+      photoId ?? entry?.photos.find((p) => p.mediaId === mediaId)?.id ?? '';
+    await savePhotoEditStateOnEntry(entryId, resolvedPhotoId, mediaId, editState);
+    const rec = await db.get('media', mediaId).catch(() => undefined);
+    const nextMeta: MediaRecord['meta'] = {
+      width: rec?.meta.width ?? 0,
+      height: rec?.meta.height ?? 0,
+      mimeType: rec?.meta.mimeType ?? 'image/jpeg',
+      ...(rec?.meta ?? {}),
+      editState: { ...editState },
+    };
+    updateMediaMetaInCache(mediaId, nextMeta);
+    return nextMeta;
+  }
+
   const db = await getDB();
-  const tx = db.transaction(entryId ? ['media', 'entries'] : ['media'], 'readwrite');
-  const mediaStore = tx.objectStore('media');
-  const existing = await mediaStore.get(mediaId);
+  const existing = await db.get('media', mediaId);
   if (!existing) {
     throw new Error('Файл изображения не найден в IndexedDB');
   }
@@ -472,72 +561,120 @@ export async function saveMediaEditStateOnly(
     ...existing.meta,
     editState: { ...editState },
   };
-  await mediaStore.put({
+  const prepared = await prepareMediaRecordForIdb({
     ...existing,
     meta: nextMeta,
   });
-
-  if (entryId) {
-    const entryStore = tx.objectStore('entries');
-    const entry = await entryStore.get(entryId);
-    if (entry) {
-      await entryStore.put({ ...entry, updatedAt: Date.now() });
-    }
-  }
-
-  await tx.done;
+  await db.put('media', prepared);
   updateMediaMetaInCache(mediaId, nextMeta);
   return nextMeta;
 }
 
 /**
- * Атомарно сохраняет запечённые геометрические правки (поворот, кадрирование, перспектива)
- * с проверкой размеров Blob, обновлением версии rev и отложенной инвалидацией старого ObjectURL.
+ * Атомарно сохраняет запечённые геометрические правки (поворот, наклон, кадрирование, перспектива)
+ * строго в ArrayBuffer с проверкой байт, обновлением rev и отложенной инвалидацией ObjectURL.
  */
 export async function saveMediaGeometryAtomic(
   record: MediaRecord,
-  entryId?: string
+  entryId?: string,
+  photoEditStateReset?: Partial<PhotoEditState>
 ): Promise<MediaRecord> {
-  assertValidMediaRecord(record);
   const nextRev = Math.max(Date.now(), (record.meta.rev ?? 0) + 1);
-  const nextRecord: MediaRecord = {
+  const prepared = await prepareMediaRecordForIdb({
     ...record,
     meta: {
       ...record.meta,
       rev: nextRev,
       geometryBaked: true,
     },
-  };
+  });
 
   const db = await getDB();
   const tx = db.transaction(entryId ? ['media', 'entries'] : ['media'], 'readwrite');
   const mediaStore = tx.objectStore('media');
-  void mediaStore.put(nextRecord);
+  void mediaStore.put(prepared);
 
   if (entryId) {
     const entryStore = tx.objectStore('entries');
     const entry = await entryStore.get(entryId);
     if (entry) {
-      void entryStore.put({ ...entry, updatedAt: Date.now() });
+      void entryStore.put({
+        ...entry,
+        updatedAt: Date.now(),
+        photos: photoEditStateReset
+          ? entry.photos.map((p) =>
+              p.mediaId === prepared.id
+                ? {
+                    ...p,
+                    editState: {
+                      ...(p.editState ?? {}),
+                      ...photoEditStateReset,
+                    },
+                  }
+                : p
+            )
+          : entry.photos,
+      });
     }
   }
   await tx.done;
 
-  const check = await db.get('media', nextRecord.id);
-  if (
-    !check ||
-    !(check.fullBlob instanceof Blob) ||
-    check.fullBlob.size <= 0 ||
-    !(check.thumbBlob instanceof Blob) ||
-    check.thumbBlob.size <= 0
-  ) {
+  const check = await db.get('media', prepared.id);
+  if (!isStoredMediaReadable(check)) {
     throw new Error('Обновлённый файл не подтверждён при чтении из IndexedDB');
   }
 
-  updateMediaMetaInCache(nextRecord.id, nextRecord.meta);
-  invalidateMediaUrlCache([nextRecord.id], { immediate: false });
+  updateMediaMetaInCache(prepared.id, prepared.meta);
+  invalidateMediaUrlCache([prepared.id], { immediate: false });
   void requestPersistentStorage();
-  return check;
+  return check!;
+}
+
+/**
+ * Мягкая миграция старых Blob-записей в безопасный формат ArrayBuffer.
+ * Никогда не удаляет и не теряет данные; пропускает уже мигрированные записи.
+ */
+export async function migrateLegacyBlobMediaRecords(): Promise<{
+  total: number;
+  migrated: number;
+  failed: number;
+}> {
+  const db = await getDB();
+  const keys = await db.getAllKeys('media');
+  let migrated = 0;
+  let failed = 0;
+
+  for (const key of keys) {
+    try {
+      const rec = await db.get('media', key);
+      if (!rec) continue;
+      if (!isLegacyBlobRecord(rec as unknown as LegacyAwareMediaRecord)) {
+        continue;
+      }
+      const prepared = await prepareMediaRecordForIdb(rec);
+      await db.put('media', prepared);
+      migrated++;
+    } catch {
+      failed++;
+    }
+  }
+
+  if (migrated > 0) {
+    invalidateMediaUrlCache(undefined, { immediate: false });
+  }
+  return { total: keys.length, migrated, failed };
+}
+
+export async function countLegacyBlobMediaRecords(): Promise<number> {
+  try {
+    const db = await getDB();
+    const all = await db.getAll('media');
+    return all.filter((rec) =>
+      isLegacyBlobRecord(rec as unknown as LegacyAwareMediaRecord)
+    ).length;
+  } catch {
+    return 0;
+  }
 }
 
 export async function getMedia(id: string): Promise<MediaRecord | undefined> {
@@ -633,7 +770,7 @@ export async function testIndexedDbMediaRoundtrip(
 ): Promise<{ thumbBytes: number; fullBytes: number }> {
   const db = await getDB();
   const testId = `__diag_test_${Date.now()}`;
-  const rec: MediaRecord = {
+  const rec = await prepareMediaRecordForIdb({
     id: testId,
     thumbBlob,
     fullBlob,
@@ -643,17 +780,16 @@ export async function testIndexedDbMediaRoundtrip(
       editState: { rotate: 0, cleanInk: false, contrast: 1, brightness: 1 },
       mimeType: fullBlob.type || 'image/jpeg',
     },
-  };
+  });
   await db.put('media', rec);
   const readBack = await db.get('media', testId);
   await db.delete('media', testId);
-  if (!readBack || readBack.fullBlob.size <= 0 || readBack.thumbBlob.size <= 0) {
-    throw new Error('Контрольное чтение из IndexedDB вернуло пустой Blob');
+  const fullBytes = readBack?.fullBuffer?.byteLength ?? 0;
+  const thumbBytes = readBack?.thumbBuffer?.byteLength ?? 0;
+  if (!readBack || fullBytes <= 0 || thumbBytes <= 0) {
+    throw new Error('Контрольное чтение из IndexedDB вернуло пустой ArrayBuffer');
   }
-  return {
-    thumbBytes: readBack.thumbBlob.size,
-    fullBytes: readBack.fullBlob.size,
-  };
+  return { thumbBytes, fullBytes };
 }
 
 export function formatImportLogsReport(
@@ -769,7 +905,7 @@ export async function getDetailedStorageBreakdown(): Promise<DetailedStorageBrea
 
   const mediaSummaries = media.map((m) => ({
     id: m.id,
-    bytes: (m.fullBlob?.size ?? 0) + (m.thumbBlob?.size ?? 0),
+    bytes: getMediaByteSize(m as unknown as LegacyAwareMediaRecord),
   }));
 
   const classified = classifyStorageContents(entries, mediaSummaries, customMasters);
@@ -862,7 +998,7 @@ export async function performSelectiveStorageCleanup(
     entries,
     media.map((m) => ({
       id: m.id,
-      bytes: (m.fullBlob?.size ?? 0) + (m.thumbBlob?.size ?? 0),
+      bytes: getMediaByteSize(m as unknown as LegacyAwareMediaRecord),
     })),
     customMasters
   );
@@ -996,8 +1132,11 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
   const mediaFolder = zip.folder('media');
   if (mediaFolder) {
     for (const m of media) {
-      mediaFolder.file(`${m.id}_full.jpg`, m.fullBlob);
-      mediaFolder.file(`${m.id}_thumb.jpg`, m.thumbBlob);
+      const mime = m.meta?.mimeType || 'image/jpeg';
+      const full = mediaFieldToBlob(m.fullBuffer ?? m.fullBlob, mime);
+      const thumb = mediaFieldToBlob(m.thumbBuffer ?? m.thumbBlob, 'image/jpeg');
+      if (full) mediaFolder.file(`${m.id}_full.jpg`, full);
+      if (thumb) mediaFolder.file(`${m.id}_thumb.jpg`, thumb);
     }
   }
 
@@ -1062,14 +1201,13 @@ export async function importBackupZip(
         fullEntry.async('arraybuffer'),
         thumbEntry.async('arraybuffer'),
       ]);
-      const fullBlob = new Blob([fullArr], { type: mm.meta?.mimeType || 'image/jpeg' });
-      const thumbBlob = new Blob([thumbArr], { type: 'image/jpeg' });
-      await db.put('media', {
+      const prepared = await prepareMediaRecordForIdb({
         id: mm.id,
-        fullBlob,
-        thumbBlob,
+        fullBuffer: fullArr,
+        thumbBuffer: thumbArr,
         meta: mm.meta,
       });
+      await db.put('media', prepared);
       mediaImported++;
     }
   }

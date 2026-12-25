@@ -1,16 +1,47 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, RotateCw, RotateCcw, Sparkles, Crop, Move, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Crop,
+  Eye,
+  Move,
+  RotateCcw,
+  RotateCw,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { triggerHaptic } from '../utils/haptics';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 import { buildImageCssFilter } from '../services/mediaUrlCache';
 import type { MediaRecord, PhotoEditState, Point2D } from '../types/models';
 import {
   canvasToJpegBlob,
+  computeTiltCoverScale,
   DEFAULT_EDIT_STATE,
   releaseCanvas,
   renderEditedCanvas,
 } from '../utils/image';
+import { mediaFieldToBlob } from '../utils/mediaStorage';
+
+type ToneMode = 'original' | 'autoPaper' | 'cleanInk';
+
+function getToneMode(edit: PhotoEditState): ToneMode {
+  if (edit.cleanInk) return 'cleanInk';
+  if (edit.autoPaper) return 'autoPaper';
+  return 'original';
+}
+
+function formatErr(err: unknown): string {
+  if (err instanceof Error) {
+    return `${err.name}: ${err.message}`;
+  }
+  return String(err || 'Неизвестная ошибка');
+}
 
 interface FrameEditorModalProps {
   media: MediaRecord;
+  initialEditOverride?: Partial<PhotoEditState>;
   onSave: (nextState: PhotoEditState) => Promise<void>;
   onClose: () => void;
 }
@@ -23,14 +54,20 @@ const DEFAULT_QUAD: [Point2D, Point2D, Point2D, Point2D] = [
 ];
 
 /**
- * Редактор кадра: поворот 90°, кадрирование, выравнивание перспективы
- * по 4 уголкам и неразрушающий фильтр «Чистая тушь».
- * Использует originalFullBlob (при наличии) для сохранения без потерь.
+ * Редактор кадра: поворот ±90°, тонкий наклон -15°…+15° с авто-зумом без чёрных углов,
+ * кадрирование, выравнивание перспективы, 3 режима «Оригинал | Авто-бумага | Чистая тушь»,
+ * удержание «До / После» и строгий try/catch/finally без вечной «Обработки...».
  */
-export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalProps) {
+export function FrameEditorModal({
+  media,
+  initialEditOverride,
+  onSave,
+  onClose,
+}: FrameEditorModalProps) {
   const [editState, setEditState] = useState<PhotoEditState>(() => ({
     ...DEFAULT_EDIT_STATE,
     ...media.meta.editState,
+    ...(initialEditOverride ?? {}),
   }));
   const [mode, setMode] = useState<'adjust' | 'perspective' | 'crop'>('adjust');
   const [quad, setQuad] = useState<[Point2D, Point2D, Point2D, Point2D]>(
@@ -38,54 +75,89 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
   );
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [previewDims, setPreviewDims] = useState<{ w: number; h: number }>({ w: 4, h: 5 });
+  const [comparingOriginal, setComparingOriginal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
-  const sourceBlob = media.originalFullBlob ?? media.fullBlob;
-  const geomAlreadyBaked = !media.originalFullBlob && Boolean(media.meta.geometryBaked);
-  const filterCss = buildImageCssFilter(editState);
+  useBackStackEntry(true, onClose);
+  const edgeSwipe = useEdgeSwipeBack({
+    enabled: mode !== 'perspective' && !saving,
+    onBack: onClose,
+  });
 
   useEffect(() => {
-    let cancelled = false;
-    let url: string | null = null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, saving]);
+
+  const hasOriginal = Boolean(media.originalFullBuffer || media.originalFullBlob);
+  const geomAlreadyBaked = !hasOriginal && Boolean(media.meta.geometryBaked);
+
+  const sourceBlob = useMemo(() => {
+    const raw =
+      media.originalFullBuffer ??
+      media.originalFullBlob ??
+      media.fullBuffer ??
+      media.fullBlob;
+    return mediaFieldToBlob(raw, media.meta.mimeType || 'image/jpeg') ?? null;
+  }, [media]);
+
+  const activeTilt = editState.tiltDeg ?? 0;
+  const tiltCoverScale = computeTiltCoverScale(previewDims.w, previewDims.h, activeTilt);
+  const filterCss = comparingOriginal ? undefined : buildImageCssFilter(editState);
+  const currentToneMode = getToneMode(editState);
+
+  const loadPreview = useCallback(async () => {
+    if (!sourceBlob || sourceBlob.size <= 0) {
+      setPreviewError('Error: Отсутствуют данные изображения в IndexedDB');
+      setPreviewLoading(false);
+      return;
+    }
+
+    setPreviewLoading(true);
+    setPreviewError(null);
+
     const previewEdit: PhotoEditState =
       mode === 'perspective' || mode === 'crop'
-        ? { ...editState, perspective: undefined, crop: undefined }
-        : editState;
+        ? { ...editState, perspective: undefined, crop: undefined, tiltDeg: 0 }
+        : { ...editState, tiltDeg: 0 }; // tilt is applied live via CSS for instant 60fps feedback
 
-    renderEditedCanvas(sourceBlob, previewEdit, {
-      maxSide: 900,
-      geometryBaked: geomAlreadyBaked,
-      skipFilters: true,
-    })
-      .then(async (canvas) => {
-        try {
-          if (cancelled) return;
-          const b = await canvasToJpegBlob(canvas, 0.88);
-          if (cancelled) return;
-          url = URL.createObjectURL(b);
-          setPreviewUrl((prev) => {
-            if (prev) {
-              setTimeout(() => {
-                try {
-                  URL.revokeObjectURL(prev);
-                } catch {
-                  // Ignore
-                }
-              }, 1500);
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = await renderEditedCanvas(sourceBlob, previewEdit, {
+        maxSide: 900,
+        geometryBaked: geomAlreadyBaked,
+        skipFilters: true,
+      });
+      setPreviewDims({ w: canvas.width, h: canvas.height });
+      const b = await canvasToJpegBlob(canvas, 0.88);
+      const url = URL.createObjectURL(b);
+      setPreviewUrl((prev) => {
+        if (prev) {
+          setTimeout(() => {
+            try {
+              URL.revokeObjectURL(prev);
+            } catch {
+              // Ignore
             }
-            return url;
-          });
-        } finally {
-          releaseCanvas(canvas);
+          }, 1500);
         }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-    };
+        return url;
+      });
+    } catch (err) {
+      setPreviewError(formatErr(err));
+    } finally {
+      releaseCanvas(canvas);
+      setPreviewLoading(false);
+    }
   }, [
     sourceBlob,
     geomAlreadyBaked,
@@ -95,7 +167,15 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
     mode,
   ]);
 
-  // Освобождаем последний локальный ObjectURL при закрытии редактора
+  useEffect(() => {
+    let active = true;
+    if (!active) return;
+    void loadPreview();
+    return () => {
+      active = false;
+    };
+  }, [loadPreview, previewRetry]);
+
   const latestPreviewRef = useRef<string | null>(null);
   latestPreviewRef.current = previewUrl;
   useEffect(() => {
@@ -133,6 +213,7 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
 
   const handleRotate = () => {
     if (saving) return;
+    triggerHaptic(8);
     setEditState((prev) => ({
       ...prev,
       rotate: (((prev.rotate ?? 0) + 90) % 360) as 0 | 90 | 180 | 270,
@@ -168,9 +249,10 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
       const finalState: PhotoEditState =
         mode === 'perspective' ? { ...editState, perspective: quad, crop: undefined } : editState;
       await onSave(finalState);
+      triggerHaptic(10);
       onClose();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Не удалось сохранить изменения');
+      setSaveError(formatErr(err));
     } finally {
       setSaving(false);
     }
@@ -178,13 +260,18 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-[#110E0F] text-[#F4EFEF] flex flex-col pt-safe pb-nav-safe"
+      className="fixed inset-0 z-[60] bg-[#110E0F] text-[#F4EFEF] flex flex-col pt-safe pb-nav-safe shadow-2xl"
+      style={edgeSwipe.dragStyle}
       role="dialog"
       aria-modal="true"
       aria-label="Редактор кадра"
+      onTouchStart={edgeSwipe.handlers.onTouchStart}
+      onTouchMove={edgeSwipe.handlers.onTouchMove}
+      onTouchEnd={edgeSwipe.handlers.onTouchEnd}
+      onTouchCancel={edgeSwipe.handlers.onTouchCancel}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 shrink-0">
         <button
           type="button"
           onClick={onClose}
@@ -197,7 +284,7 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
         <div className="text-sm font-semibold">Редактор кадра</div>
         <button
           type="button"
-          onClick={handleSave}
+          onClick={() => void handleSave()}
           disabled={saving}
           className="min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
         >
@@ -207,35 +294,64 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
       </div>
 
       {saveError && (
-        <div className="mx-4 mt-3 px-3 py-2 rounded-xl bg-[#3A1B1D] text-[#FF9B9B] text-xs font-medium">
+        <div className="mx-4 mt-3 px-3 py-2 rounded-xl bg-[#3A1B1D] text-[#FF9B9B] text-xs font-medium break-words">
           {saveError}
         </div>
       )}
 
       {/* Preview stage */}
-      <div className="flex-1 flex items-center justify-center p-4 overflow-hidden select-none">
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden select-none relative">
         <div
           ref={stageRef}
           onPointerMove={handlePointerMove}
           onPointerUp={() => setDraggingIdx(null)}
           onPointerLeave={() => setDraggingIdx(null)}
-          className="relative max-w-full max-h-full flex items-center justify-center touch-none"
+          className="relative max-w-full max-h-full flex items-center justify-center overflow-hidden rounded-lg touch-none"
         >
-          {previewUrl ? (
+          {previewError ? (
+            <div className="max-w-sm w-full p-5 rounded-2xl bg-white/8 border border-white/15 text-center space-y-3">
+              <AlertCircle size={28} className="mx-auto text-[#FF7878]" />
+              <div className="text-sm font-semibold">Не удалось подготовить предпросмотр</div>
+              <div className="text-xs text-white/75 break-words">{previewError}</div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPreviewRetry((n) => n + 1)}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#FF4D4D] text-white text-xs font-semibold"
+                >
+                  Повторить
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[42px] px-4 rounded-xl bg-white/12 text-white text-xs font-medium"
+                >
+                  Закрыть
+                </button>
+              </div>
+            </div>
+          ) : previewUrl ? (
             <img
               src={previewUrl}
               alt="Предпросмотр редактируемого фото"
-              style={filterCss ? { filter: filterCss } : undefined}
-              className="max-h-[56vh] max-w-[90vw] rounded-lg object-contain block"
+              style={{
+                filter: filterCss,
+                transform:
+                  !comparingOriginal && Math.abs(activeTilt) > 0.05 && mode === 'adjust'
+                    ? `rotate(${activeTilt}deg) scale(${tiltCoverScale})`
+                    : undefined,
+                transition: comparingOriginal ? 'none' : 'transform 80ms linear',
+              }}
+              className="max-h-[52vh] max-w-[90vw] rounded-lg object-contain block"
               draggable={false}
             />
           ) : (
             <div className="w-64 h-64 rounded-xl bg-white/5 flex items-center justify-center text-sm text-white/60">
-              Обработка...
+              {previewLoading ? 'Обработка...' : 'Нет данных'}
             </div>
           )}
 
-          {mode === 'perspective' && previewUrl && (
+          {mode === 'perspective' && previewUrl && !previewError && (
             <svg
               className="absolute inset-0 w-full h-full pointer-events-none"
               viewBox="0 0 100 100"
@@ -252,6 +368,7 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
 
           {mode === 'perspective' &&
             previewUrl &&
+            !previewError &&
             quad.map((pt, idx) => (
               <button
                 key={idx}
@@ -269,60 +386,103 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
               </button>
             ))}
         </div>
+
+        {/* Hold to compare Before / After */}
+        {previewUrl && !previewError && (
+          <button
+            type="button"
+            onPointerDown={() => setComparingOriginal(true)}
+            onPointerUp={() => setComparingOriginal(false)}
+            onPointerLeave={() => setComparingOriginal(false)}
+            onPointerCancel={() => setComparingOriginal(false)}
+            className="absolute bottom-3 right-4 min-h-[38px] px-3 rounded-xl bg-black/65 border border-white/20 text-xs font-semibold inline-flex items-center gap-1.5 backdrop-blur-sm select-none active:bg-[#FF4D4D]"
+          >
+            <Eye size={14} />
+            {comparingOriginal ? 'Оригинал' : 'До / После'}
+          </button>
+        )}
       </div>
 
       {/* Controls */}
-      <div className="px-4 py-4 bg-[#1B1718] border-t border-white/10 space-y-4">
+      <div className="px-4 py-4 bg-[#1B1718] border-t border-white/10 space-y-3.5 shrink-0">
+        {/* 3-mode tone switcher */}
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/8 max-w-md mx-auto">
+          {(
+            [
+              { id: 'original', label: 'Оригинал' },
+              { id: 'autoPaper', label: 'Авто-бумага' },
+              { id: 'cleanInk', label: 'Чистая тушь' },
+            ] as Array<{ id: ToneMode; label: string }>
+          ).map((t) => {
+            const active = currentToneMode === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                disabled={saving}
+                aria-pressed={active}
+                onClick={() =>
+                  setEditState((p) => ({
+                    ...p,
+                    cleanInk: t.id === 'cleanInk',
+                    autoPaper: t.id === 'autoPaper',
+                  }))
+                }
+                className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-50 ${
+                  active
+                    ? t.id === 'cleanInk'
+                      ? 'bg-[#F5BC2D] text-[#070102]'
+                      : 'bg-[#FF4D4D] text-white'
+                    : 'text-white/75'
+                }`}
+              >
+                {t.id === 'cleanInk' && <Sparkles size={13} />}
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Geometry actions */}
         <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             disabled={saving}
             onClick={handleRotate}
-            className="min-h-[44px] px-3.5 rounded-xl bg-white/10 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            className="min-h-[42px] px-3.5 rounded-xl bg-white/10 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
           >
-            <RotateCw size={16} />
+            <RotateCw size={15} />
             Поворот ({editState.rotate}°)
           </button>
           <button
             type="button"
             disabled={saving}
             onClick={() => setMode(mode === 'perspective' ? 'adjust' : 'perspective')}
-            className={`min-h-[44px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
+            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
               mode === 'perspective' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
             }`}
           >
-            <Move size={16} />
+            <Move size={15} />
             Перспектива
           </button>
           <button
             type="button"
             disabled={saving}
             onClick={() => setMode(mode === 'crop' ? 'adjust' : 'crop')}
-            className={`min-h-[44px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
+            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
               mode === 'crop' ? 'bg-[#FF4D4D] text-white' : 'bg-white/10 text-white'
             }`}
           >
-            <Crop size={16} />
+            <Crop size={15} />
             Кадр
           </button>
           <button
             type="button"
             disabled={saving}
-            onClick={() => setEditState((p) => ({ ...p, cleanInk: !p.cleanInk }))}
-            className={`min-h-[44px] px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 ${
-              editState.cleanInk ? 'bg-[#F5BC2D] text-[#070102]' : 'bg-white/10 text-white'
-            }`}
-          >
-            <Sparkles size={16} />
-            Чистая тушь
-          </button>
-          <button
-            type="button"
-            disabled={saving}
             onClick={handleReset}
-            className="min-h-[44px] px-3.5 rounded-xl bg-white/5 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap text-white/80 disabled:opacity-50"
+            className="min-h-[42px] px-3.5 rounded-xl bg-white/5 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap text-white/80 disabled:opacity-50"
           >
-            <RotateCcw size={15} />
+            <RotateCcw size={14} />
             Сброс
           </button>
         </div>
@@ -363,7 +523,22 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
         )}
 
         {mode === 'adjust' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-xl mx-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto">
+            <label className="space-y-1">
+              <div className="flex justify-between text-xs text-white/75 tabular-nums">
+                <span>Наклон</span>
+                <span>{activeTilt > 0 ? `+${activeTilt.toFixed(1)}°` : `${activeTilt.toFixed(1)}°`}</span>
+              </div>
+              <input
+                type="range"
+                min={-15}
+                max={15}
+                step={0.5}
+                value={activeTilt}
+                onChange={(e) => setEditState((p) => ({ ...p, tiltDeg: Number(e.target.value) }))}
+                className="w-full accent-[#FF4D4D]"
+              />
+            </label>
             <label className="space-y-1">
               <div className="flex justify-between text-xs text-white/75 tabular-nums">
                 <span>Контраст</span>
@@ -400,3 +575,4 @@ export function FrameEditorModal({ media, onSave, onClose }: FrameEditorModalPro
     </div>
   );
 }
+

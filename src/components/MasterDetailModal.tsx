@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Bookmark,
   BookOpen,
   Brush,
   Columns2,
@@ -20,6 +21,11 @@ import { ReferenceImage, WorkLightboxModal } from './ReferenceImage';
 import { StrokeOrderPlayer } from './StrokeOrderPlayer';
 import { MasterStrokeSection } from './MasterStrokeSection';
 import { MasterComparator } from './MasterComparator';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
+import { GlossaryTermText } from './GlossaryTermText';
+import { MASTER_LINEAGE } from '../utils/referenceLinks';
+import { triggerHaptic } from '../utils/haptics';
 
 type AlbumTab = 'bio' | 'diff' | 'principles' | 'works';
 
@@ -27,6 +33,12 @@ interface MasterDetailModalProps {
   master: MasterProfile;
   allMasters: MasterProfile[];
   styles: StyleProfile[];
+  readerFontSize?: 14 | 16 | 18;
+  onChangeReaderFontSize?: (size: 14 | 16 | 18) => void;
+  isMasterBookmarked?: boolean;
+  onToggleMasterBookmark?: () => void;
+  bookmarkedWorkIds?: string[];
+  onToggleWorkBookmark?: (workId: string) => void;
   onClose: () => void;
   onViewMasterProgress: (masterId: string) => void;
   onOpenMasterInStudio: (masterId: string) => void;
@@ -50,6 +62,12 @@ export function MasterDetailModal({
   master,
   allMasters,
   styles,
+  readerFontSize = 16,
+  onChangeReaderFontSize,
+  isMasterBookmarked = false,
+  onToggleMasterBookmark,
+  bookmarkedWorkIds = [],
+  onToggleWorkBookmark,
   onClose,
   onViewMasterProgress,
   onOpenMasterInStudio,
@@ -58,6 +76,21 @@ export function MasterDetailModal({
   onSelectOtherMaster,
 }: MasterDetailModalProps) {
   const [tab, setTab] = useState<AlbumTab>('bio');
+  const proseClass =
+    readerFontSize === 14
+      ? 'text-[14px] leading-[1.65]'
+      : readerFontSize === 18
+      ? 'text-[18px] leading-[1.65]'
+      : 'text-[16px] leading-[1.65]';
+  const stepFontSize = (dir: -1 | 1) => {
+    const sizes: Array<14 | 16 | 18> = [14, 16, 18];
+    const idx = sizes.indexOf(readerFontSize);
+    const next = sizes[Math.max(0, Math.min(2, (idx === -1 ? 1 : idx) + dir))];
+    if (next !== readerFontSize) {
+      triggerHaptic(6);
+      onChangeReaderFontSize?.(next);
+    }
+  };
   const [uploading, setUploading] = useState(false);
   const [localPhotoId, setLocalPhotoId] = useState<string | undefined>(master.referencePhotoId);
   const [lightboxAsset, setLightboxAsset] = useState<{
@@ -79,6 +112,12 @@ export function MasterDetailModal({
   const effectivePhotoId = localPhotoId ?? master.referencePhotoId;
 
   const comparisons = master.comparisons ?? [];
+
+  const swipeBack = useEdgeSwipeBack({
+    enabled: !lightboxAsset && !uploading,
+    onBack: onClose,
+  });
+  useBackStackEntry(!lightboxAsset, onClose);
 
   useEffect(() => {
     if (lightboxAsset) return;
@@ -106,10 +145,14 @@ export function MasterDetailModal({
       e.target.value = '';
       const compressed = await compressImageFile(buffered);
       const mediaId = createId('mref');
+      const [thumbBuffer, fullBuffer] = await Promise.all([
+        compressed.thumbBlob.arrayBuffer(),
+        compressed.fullBlob.arrayBuffer(),
+      ]);
       await saveMedia({
         id: mediaId,
-        thumbBlob: compressed.thumbBlob,
-        fullBlob: compressed.fullBlob,
+        thumbBuffer,
+        fullBuffer,
         meta: {
           width: compressed.width,
           height: compressed.height,
@@ -160,6 +203,8 @@ export function MasterDetailModal({
       />
 
       <div
+        {...swipeBack.handlers}
+        style={swipeBack.dragStyle}
         className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] overflow-hidden sheet-enter"
         onClick={(e) => e.stopPropagation()}
       >
@@ -191,14 +236,60 @@ export function MasterDetailModal({
                 </h2>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Закрыть альбом"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] flex items-center justify-center shrink-0"
-            >
-              <X size={20} />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onChangeReaderFontSize && (
+                <div
+                  className="inline-flex items-center rounded-xl bg-[var(--surface)] border border-[var(--divider)] p-0.5"
+                  role="group"
+                  aria-label="Размер текста"
+                >
+                  <button
+                    type="button"
+                    onClick={() => stepFontSize(-1)}
+                    disabled={readerFontSize === 14}
+                    aria-label="Уменьшить шрифт"
+                    className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
+                  >
+                    A−
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepFontSize(1)}
+                    disabled={readerFontSize === 18}
+                    aria-label="Увеличить шрифт"
+                    className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35 hover:bg-[var(--bg)]"
+                  >
+                    A+
+                  </button>
+                </div>
+              )}
+              {onToggleMasterBookmark && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(8);
+                    onToggleMasterBookmark();
+                  }}
+                  aria-pressed={isMasterBookmarked}
+                  aria-label={isMasterBookmarked ? 'Убрать из закладок' : 'Добавить в закладки'}
+                  className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition-colors ${
+                    isMasterBookmarked
+                      ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                      : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
+                  }`}
+                >
+                  <Bookmark size={17} fill={isMasterBookmarked ? 'currentColor' : 'none'} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Закрыть альбом"
+                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center shrink-0"
+              >
+                <X size={20} />
+              </button>
+            </div>
           </div>
 
           {/* 4 вкладки альбома */}
@@ -256,7 +347,9 @@ export function MasterDetailModal({
                   />
                 </div>
                 <div className="flex-1 min-w-0 space-y-2.5">
-                  <p className="text-sm text-[var(--text)] leading-relaxed">{master.summary}</p>
+                  <p className={`${proseClass} text-[var(--text)]`}>
+                    <GlossaryTermText text={master.summary} />
+                  </p>
                   {master.yearsNote && (
                     <div className="p-2.5 rounded-xl bg-[var(--surface)] text-xs text-[var(--text-muted)] leading-relaxed">
                       {master.yearsNote}
@@ -291,8 +384,8 @@ export function MasterDetailModal({
                     Исторический контекст
                   </h3>
                   {master.biography.map((para, idx) => (
-                    <p key={idx} className="text-sm text-[var(--text)] leading-relaxed">
-                      {para}
+                    <p key={idx} className={`${proseClass} text-[var(--text)]`}>
+                      <GlossaryTermText text={para} />
                     </p>
                   ))}
                 </div>
@@ -319,6 +412,79 @@ export function MasterDetailModal({
                   </div>
                 </div>
               )}
+
+              {(() => {
+                const lineage = MASTER_LINEAGE[master.id];
+                if (
+                  !lineage ||
+                  (lineage.precursors.length === 0 && lineage.followers.length === 0)
+                ) {
+                  return null;
+                }
+                const renderChips = (items: typeof lineage.precursors) => (
+                  <div className="flex flex-wrap gap-2">
+                    {items.map((link) => {
+                      const target = allMasters.find((m) => m.id === link.id);
+                      if (!target) return null;
+                      const tMeta = TRADITION_META[target.tradition];
+                      return (
+                        <button
+                          key={link.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(8);
+                            onSelectOtherMaster?.(target.id);
+                          }}
+                          className="inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] text-left transition-colors"
+                        >
+                          <TraditionFlowerBadge tradition={target.tradition} size={18} />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-semibold text-[var(--text)] leading-tight">
+                              {target.name}
+                            </span>
+                            {link.note && (
+                              <span className="block text-[10px] text-[var(--text-muted)] leading-tight mt-0.5 max-w-[200px] truncate">
+                                {link.note}
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: tMeta.color }}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+                return (
+                  <section
+                    className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] space-y-3"
+                    data-testid="master-lineage-block"
+                  >
+                    <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                      Художественные связи (кто повлиял)
+                    </h3>
+                    {lineage.precursors.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                          Предшественники и ориентиры
+                        </div>
+                        {renderChips(lineage.precursors)}
+                      </div>
+                    )}
+                    {lineage.followers.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                          Последователи и влияние
+                        </div>
+                        {renderChips(lineage.followers)}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
@@ -362,8 +528,8 @@ export function MasterDetailModal({
                           />
                           <div className="text-sm font-semibold">{d.label}</div>
                         </div>
-                        <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed pl-4">
-                          {d.detail}
+                        <p className={`${proseClass} text-[var(--text-muted)] pl-4`}>
+                          <GlossaryTermText text={d.detail} />
                         </p>
                       </div>
                     ))}
@@ -547,7 +713,9 @@ export function MasterDetailModal({
                         </div>
                       )}
 
-                      <p className="text-sm text-[var(--text)] leading-relaxed">{p.text}</p>
+                      <p className={`${proseClass} text-[var(--text)]`}>
+                        <GlossaryTermText text={p.text} />
+                      </p>
                       <div className="text-xs text-[var(--text-muted)]">Источник: {p.source}</div>
                       {p.note && (
                         <div className="text-[11px] text-[var(--text-muted)] pt-1 border-t border-[var(--divider)] leading-snug">
@@ -614,6 +782,31 @@ export function MasterDetailModal({
                               {styleObj ? ` · ${styleObj.name}` : ''}
                             </div>
                           </div>
+                          {onToggleWorkBookmark && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(8);
+                                onToggleWorkBookmark(work.id);
+                              }}
+                              aria-pressed={bookmarkedWorkIds.includes(work.id)}
+                              aria-label={
+                                bookmarkedWorkIds.includes(work.id)
+                                  ? `Убрать ${work.title} из закладок`
+                                  : `Добавить ${work.title} в закладки`
+                              }
+                              className={`min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                                bookmarkedWorkIds.includes(work.id)
+                                  ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                                  : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              <Bookmark
+                                size={15}
+                                fill={bookmarkedWorkIds.includes(work.id) ? 'currentColor' : 'none'}
+                              />
+                            </button>
+                          )}
                         </div>
 
                         {work.authenticity && (
@@ -622,14 +815,16 @@ export function MasterDetailModal({
                           </div>
                         )}
 
-                        <p className="text-xs sm:text-sm text-[var(--text)] leading-relaxed">
-                          {work.description}
+                        <p className={`${proseClass} text-[var(--text)]`}>
+                          <GlossaryTermText text={work.description} />
                         </p>
 
                         {work.history && (
-                          <div className="p-3 rounded-xl bg-[var(--surface)] text-xs text-[var(--text-muted)] leading-relaxed space-y-1">
+                          <div className="p-3 rounded-xl bg-[var(--surface)] text-[var(--text-muted)] leading-[1.6] space-y-1 text-xs sm:text-sm">
                             <div className="font-semibold text-[var(--text)]">История памятника</div>
-                            <p>{work.history}</p>
+                            <p>
+                              <GlossaryTermText text={work.history} />
+                            </p>
                           </div>
                         )}
 
@@ -661,7 +856,9 @@ export function MasterDetailModal({
                             </div>
                             <ul className="space-y-1 text-xs text-[var(--text-muted)] leading-relaxed list-disc pl-4">
                               {work.watchFor.map((pt, i) => (
-                                <li key={i}>{pt}</li>
+                                <li key={i}>
+                                  <GlossaryTermText text={pt} />
+                                </li>
                               ))}
                             </ul>
                           </div>

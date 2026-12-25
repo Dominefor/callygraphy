@@ -13,6 +13,7 @@ import {
   XIANZHANG_PRESETS,
 } from '../../utils/sealNames';
 import { SealStamp } from '../brand/SealStamp';
+import { triggerHaptic } from '../../utils/haptics';
 
 interface SealSettingsPageProps {
   seal: AppSettings['seal'];
@@ -87,7 +88,10 @@ export function SealSettingsPage({ seal, onUpdateSeal }: SealSettingsPageProps) 
               type="button"
               disabled={!nameSuggestion.text}
               onClick={() => {
-                if (nameSuggestion.text) onUpdateSeal({ text: nameSuggestion.text });
+                if (nameSuggestion.text) {
+                  triggerHaptic(10);
+                  onUpdateSeal({ text: nameSuggestion.text });
+                }
               }}
               className="shrink-0 min-h-[44px] px-4 rounded-xl bg-[#FF4D4D] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >

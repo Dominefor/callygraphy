@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,13 +6,17 @@ import {
   Heart,
   ImagePlus,
   Maximize2,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
-import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { getTraditionMetaOrNull, TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 import { useMediaRecord } from '../hooks/useMediaUrl';
+import { triggerHaptic } from '../utils/haptics';
 import type {
   AppSettings,
   ImportLogError,
@@ -30,9 +34,10 @@ import {
   addImportLog,
   deleteEntry,
   getMaterialOptions,
+  getMedia,
   saveEntry,
-  saveMediaEditStateOnly,
   saveMediaGeometryAtomic,
+  savePhotoEditStateOnEntry,
   updateEntryAndMediaAtomic,
 } from '../utils/db';
 import {
@@ -46,14 +51,24 @@ import {
   createId,
   DEFAULT_EDIT_STATE,
 } from '../utils/image';
+import { mediaFieldToBlob, mediaFieldToBuffer } from '../utils/mediaStorage';
 import { formatDateRu } from '../utils/analytics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { FrameEditorModal } from './FrameEditorModal';
 import { ImageViewerModal } from './ImageViewerModal';
 import { MediaThumb } from './MediaThumb';
 
+type ToneMode = 'original' | 'autoPaper' | 'cleanInk';
+
+function getToneMode(edit?: Partial<PhotoEditState> | null): ToneMode {
+  if (edit?.cleanInk) return 'cleanInk';
+  if (edit?.autoPaper) return 'autoPaper';
+  return 'original';
+}
+
 function geometryStatesEqual(a: PhotoEditState, b: PhotoEditState): boolean {
   if ((a.rotate ?? 0) !== (b.rotate ?? 0)) return false;
+  if (Math.abs((a.tiltDeg ?? 0) - (b.tiltDeg ?? 0)) > 0.05) return false;
   if (JSON.stringify(a.crop ?? null) !== JSON.stringify(b.crop ?? null)) return false;
   if (JSON.stringify(a.perspective ?? null) !== JSON.stringify(b.perspective ?? null)) return false;
   return true;
@@ -65,6 +80,9 @@ interface EntryDetailModalProps {
   styles: StyleProfile[];
   settings: AppSettings;
   compareCandidateKey?: string | null;
+  hasPrevEntry?: boolean;
+  hasNextEntry?: boolean;
+  onNavigateEntry?: (dir: 'prev' | 'next') => void;
   onClose: () => void;
   onUpdated: (entry: JournalEntry) => void;
   onDeleted: (entryId: string) => void;
@@ -80,6 +98,9 @@ export function EntryDetailModal({
   styles,
   settings,
   compareCandidateKey,
+  hasPrevEntry = false,
+  hasNextEntry = false,
+  onNavigateEntry,
   onClose,
   onUpdated,
   onDeleted,
@@ -95,24 +116,77 @@ export function EntryDetailModal({
   const [splitPos, setSplitPos] = useState(50);
   const [refreshKey, setRefreshKey] = useState(0);
   const [editorOpen, setEditorOpen] = useState(false);
-  const [inkUpdating, setInkUpdating] = useState(false);
+  const [toneUpdating, setToneUpdating] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const rotateQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [viewerTarget, setViewerTarget] = useState<{
     mediaId: string;
     title: string;
     subtitle?: string;
+    overrideEditState?: Partial<PhotoEditState>;
   } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  useBackStackEntry(true, onClose);
+  const edgeSwipe = useEdgeSwipeBack({
+    enabled: !editorOpen && !viewerTarget,
+    onBack: onClose,
+  });
+
+  const entrySwipeRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+
+  useEffect(() => {
+    if (editorOpen || viewerTarget || !onNavigateEntry) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' && hasPrevEntry) {
+        triggerHaptic(6);
+        onNavigateEntry('prev');
+      } else if (e.key === 'ArrowRight' && hasNextEntry) {
+        triggerHaptic(6);
+        onNavigateEntry('next');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editorOpen, viewerTarget, onNavigateEntry, hasPrevEntry, hasNextEntry]);
+
   const activePhoto = entry.photos[photoIdx] ?? entry.photos[0];
   const activeMedia = useMediaRecord(activePhoto?.mediaId, refreshKey);
   const materials = getMaterialOptions(settings);
-  const meta = TRADITION_META[entry.tradition];
-  const visibleMasters = masters.filter((m) => m.tradition === entry.tradition);
-  const visibleStyles = styles.filter((s) => s.tradition === entry.tradition);
+  const meta = getTraditionMetaOrNull(entry.tradition);
+  const visibleMasters =
+    entry.tradition === null
+      ? masters
+      : masters.filter((m) => m.tradition === entry.tradition);
+  const visibleStyles =
+    entry.tradition === null
+      ? styles
+      : styles.filter((s) => s.tradition === entry.tradition);
   const qualityPreset = settings.photoQuality ?? 'sharp';
+
+  const mergedActiveEdit: PhotoEditState = {
+    ...DEFAULT_EDIT_STATE,
+    ...(activeMedia?.meta.editState ?? {}),
+    ...(activePhoto?.editState ?? {}),
+  };
+  const currentToneMode = getToneMode(mergedActiveEdit);
 
   const patchEntry = async (patch: Partial<JournalEntry>) => {
     const next: JournalEntry = { ...entry, ...patch, updatedAt: Date.now() };
@@ -120,46 +194,160 @@ export function EntryDetailModal({
     onUpdated(next);
   };
 
-  const handleToggleCleanInk = async () => {
-    if (!activeMedia || inkUpdating) return;
-    setInkUpdating(true);
+  /**
+   * Неразрушающее переключение «Оригинал | Авто-бумага | Чистая тушь».
+   * Пишет СТРОГО в таблицу entries (editState на PhotoItem), НЕ трогает objectStore('media').
+   */
+  const handleSelectToneMode = async (nextMode: ToneMode) => {
+    if (!activePhoto || toneUpdating) return;
+    setToneUpdating(true);
+    setUploadError(null);
     try {
       const nextState: PhotoEditState = {
-        ...DEFAULT_EDIT_STATE,
-        ...activeMedia.meta.editState,
-        cleanInk: !activeMedia.meta.editState.cleanInk,
+        ...mergedActiveEdit,
+        cleanInk: nextMode === 'cleanInk',
+        autoPaper: nextMode === 'autoPaper',
       };
-      await saveMediaEditStateOnly(activeMedia.id, nextState, entry.id);
-      setRefreshKey((k) => k + 1);
+      const updated = await savePhotoEditStateOnEntry(
+        entry.id,
+        activePhoto.id,
+        activePhoto.mediaId,
+        nextState
+      );
+      onUpdated(updated);
+    } catch (err) {
+      setUploadError(formatDetailedError(err));
     } finally {
-      setInkUpdating(false);
+      setToneUpdating(false);
     }
   };
 
+  /**
+   * Мгновенный поворот на ±90° с сериализованной очередью промисов (без гонок при быстрых тапах).
+   * Хранит результат строго в ArrayBuffer.
+   */
+  const handleQuickRotate = (delta: -90 | 90) => {
+    if (!activePhoto) return;
+    const mediaId = activePhoto.mediaId;
+    const photoId = activePhoto.id;
+    setUploadError(null);
+    setRotating(true);
+
+    rotateQueueRef.current = rotateQueueRef.current
+      .then(async () => {
+        const rec = await getMedia(mediaId);
+        if (!rec) throw new Error('Файл изображения не найден в IndexedDB');
+
+        const sourceRaw =
+          rec.originalFullBuffer ??
+          rec.originalFullBlob ??
+          rec.fullBuffer ??
+          rec.fullBlob;
+        const sourceBlob = mediaFieldToBlob(sourceRaw, rec.meta.mimeType || 'image/jpeg');
+        if (!sourceBlob || sourceBlob.size <= 0) {
+          throw new Error('Не удалось прочитать исходный кадр для поворота');
+        }
+
+        const prevRotate = rec.meta.editState.rotate ?? 0;
+        const nextRotate = (((prevRotate + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270;
+        const nextEdit: PhotoEditState = {
+          ...DEFAULT_EDIT_STATE,
+          ...rec.meta.editState,
+          ...(activePhoto.editState ?? {}),
+          rotate: nextRotate,
+        };
+
+        const baked = await bakeGeometryToBlobs(sourceBlob, nextEdit, qualityPreset);
+        const [fullBuffer, thumbBuffer, originalFullBuffer] = await Promise.all([
+          baked.fullBlob.arrayBuffer(),
+          baked.thumbBlob.arrayBuffer(),
+          mediaFieldToBuffer(sourceRaw),
+        ]);
+
+        await saveMediaGeometryAtomic(
+          {
+            id: rec.id,
+            fullBuffer,
+            thumbBuffer,
+            originalFullBuffer,
+            meta: {
+              ...rec.meta,
+              width: baked.width,
+              height: baked.height,
+              editState: nextEdit,
+              geometryBaked: true,
+            },
+          },
+          entry.id,
+          { rotate: nextRotate }
+        );
+
+        onUpdated({
+          ...entry,
+          updatedAt: Date.now(),
+          photos: entry.photos.map((p) =>
+            p.id === photoId
+              ? { ...p, editState: { ...(p.editState ?? {}), rotate: nextRotate } }
+              : p
+          ),
+        });
+        setRefreshKey((k) => k + 1);
+      })
+      .catch((err) => {
+        setUploadError(formatDetailedError(err));
+      })
+      .finally(() => {
+        setRotating(false);
+      });
+  };
+
   const handleSaveFrameEdit = async (nextState: PhotoEditState) => {
-    if (!activeMedia) return;
+    if (!activeMedia || !activePhoto) return;
     const prevState: PhotoEditState = {
       ...DEFAULT_EDIT_STATE,
       ...activeMedia.meta.editState,
+      ...(activePhoto.editState ?? {}),
     };
+    const hasOriginal = Boolean(activeMedia.originalFullBuffer || activeMedia.originalFullBlob);
     const sameGeometry =
-      Boolean(activeMedia.meta.geometryBaked || !activeMedia.originalFullBlob) &&
+      Boolean(activeMedia.meta.geometryBaked || !hasOriginal) &&
       geometryStatesEqual(prevState, nextState);
 
     if (sameGeometry) {
-      await saveMediaEditStateOnly(activeMedia.id, nextState, entry.id);
-      setRefreshKey((k) => k + 1);
+      // Strictly never touch media store for non-destructive tone/filter edits
+      const updated = await savePhotoEditStateOnEntry(
+        entry.id,
+        activePhoto.id,
+        activePhoto.mediaId,
+        nextState
+      );
+      onUpdated(updated);
       return;
     }
 
-    const originalFullBlob = activeMedia.originalFullBlob ?? activeMedia.fullBlob;
-    const baked = await bakeGeometryToBlobs(originalFullBlob, nextState, qualityPreset);
+    const sourceRaw =
+      activeMedia.originalFullBuffer ??
+      activeMedia.originalFullBlob ??
+      activeMedia.fullBuffer ??
+      activeMedia.fullBlob;
+    const sourceBlob = mediaFieldToBlob(sourceRaw, activeMedia.meta.mimeType || 'image/jpeg');
+    if (!sourceBlob) {
+      throw new Error('Исходный файл изображения недоступен');
+    }
+
+    const baked = await bakeGeometryToBlobs(sourceBlob, nextState, qualityPreset);
+    const [fullBuffer, thumbBuffer, originalFullBuffer] = await Promise.all([
+      baked.fullBlob.arrayBuffer(),
+      baked.thumbBlob.arrayBuffer(),
+      mediaFieldToBuffer(sourceRaw),
+    ]);
+
     await saveMediaGeometryAtomic(
       {
-        ...activeMedia,
-        originalFullBlob,
-        fullBlob: baked.fullBlob,
-        thumbBlob: baked.thumbBlob,
+        id: activeMedia.id,
+        fullBuffer,
+        thumbBuffer,
+        originalFullBuffer,
         meta: {
           ...activeMedia.meta,
           width: baked.width,
@@ -168,9 +356,16 @@ export function EntryDetailModal({
           geometryBaked: true,
         },
       },
-      entry.id
+      entry.id,
+      nextState
     );
-    onUpdated({ ...entry, updatedAt: Date.now() });
+    onUpdated({
+      ...entry,
+      updatedAt: Date.now(),
+      photos: entry.photos.map((p) =>
+        p.id === activePhoto.id ? { ...p, editState: { ...nextState } } : p
+      ),
+    });
     setRefreshKey((k) => k + 1);
   };
 
@@ -190,11 +385,15 @@ export function EntryDetailModal({
       e.target.value = '';
       setUploadStatus(`Сжимаю образец (${buffered.detectedFormat})...`);
       const compressed = await compressImageFile(buffered, qualityPreset);
+      const [fullBuffer, thumbBuffer] = await Promise.all([
+        compressed.fullBlob.arrayBuffer(),
+        compressed.thumbBlob.arrayBuffer(),
+      ]);
       const mediaId = createId('ref');
       const mediaRec: MediaRecord = {
         id: mediaId,
-        thumbBlob: compressed.thumbBlob,
-        fullBlob: compressed.fullBlob,
+        thumbBuffer,
+        fullBuffer,
         meta: {
           width: compressed.width,
           height: compressed.height,
@@ -282,11 +481,15 @@ export function EntryDetailModal({
         await new Promise((r) => setTimeout(r, 0));
         try {
           const compressed = await compressImageFile(buffered, qualityPreset);
+          const [fullBuffer, thumbBuffer] = await Promise.all([
+            compressed.fullBlob.arrayBuffer(),
+            compressed.thumbBlob.arrayBuffer(),
+          ]);
           const mediaId = createId('media');
           mediaRecords.push({
             id: mediaId,
-            thumbBlob: compressed.thumbBlob,
-            fullBlob: compressed.fullBlob,
+            thumbBuffer,
+            fullBuffer,
             meta: {
               width: compressed.width,
               height: compressed.height,
@@ -355,10 +558,15 @@ export function EntryDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[var(--bg)] text-[var(--text)] overflow-y-auto pt-safe pb-nav-safe"
+      className="fixed inset-0 z-50 bg-[var(--bg)] text-[var(--text)] overflow-y-auto pt-safe pb-nav-safe shadow-2xl"
+      style={edgeSwipe.dragStyle}
       role="dialog"
       aria-modal="true"
       aria-label={`Запись от ${formatDateRu(entry.date)}`}
+      onTouchStart={edgeSwipe.handlers.onTouchStart}
+      onTouchMove={edgeSwipe.handlers.onTouchMove}
+      onTouchEnd={edgeSwipe.handlers.onTouchEnd}
+      onTouchCancel={edgeSwipe.handlers.onTouchCancel}
     >
       <input
         id="yume-entry-ref-input"
@@ -400,7 +608,10 @@ export function EntryDetailModal({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void patchEntry({ favorite: !entry.favorite })}
+            onClick={() => {
+              triggerHaptic(8);
+              void patchEntry({ favorite: !entry.favorite });
+            }}
             aria-label={entry.favorite ? 'Убрать из избранного' : 'В избранное'}
             aria-pressed={entry.favorite}
             className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
@@ -413,7 +624,10 @@ export function EntryDetailModal({
           </button>
           <button
             type="button"
-            onClick={() => void patchEntry({ needsReview: !entry.needsReview })}
+            onClick={() => {
+              triggerHaptic(8);
+              void patchEntry({ needsReview: !entry.needsReview });
+            }}
             aria-label={entry.needsReview ? 'Снять отметку «К разбору»' : 'Разобрать на уроке'}
             aria-pressed={entry.needsReview}
             className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-colors ${
@@ -436,7 +650,7 @@ export function EntryDetailModal({
             </div>
           )}
           {uploadError && (
-            <div className="p-2.5 rounded-xl bg-[#FFF1F1] dark:bg-[#2C1B1C] text-[#C82E2E] dark:text-[#FF8E8E] text-xs font-medium">
+            <div className="p-2.5 rounded-xl bg-[#FFF1F1] dark:bg-[#2C1B1C] text-[#C82E2E] dark:text-[#FF8E8E] text-xs font-medium break-words">
               {uploadError}
             </div>
           )}
@@ -488,8 +702,47 @@ export function EntryDetailModal({
             )}
           </div>
 
-          {/* Image canvas area */}
-          <div className="relative rounded-2xl overflow-hidden bg-[var(--surface)] aspect-[4/5] max-h-[65vh] mx-auto w-full flex items-center justify-center">
+          {/* Image canvas area (supports left/right swipe between adjacent entries) */}
+          <div
+            className="relative rounded-2xl overflow-hidden bg-[var(--surface)] aspect-[4/5] max-h-[65vh] mx-auto w-full flex items-center justify-center"
+            onTouchStart={(e) => {
+              if (viewMode === 'slider' || editorOpen || viewerTarget) return;
+              if (e.touches.length !== 1) return;
+              const t = e.touches[0];
+              // Leave the left 28px edge free for useEdgeSwipeBack
+              if (t.clientX <= 28) return;
+              entrySwipeRef.current = { x: t.clientX, y: t.clientY, active: true };
+            }}
+            onTouchEnd={(e) => {
+              if (!entrySwipeRef.current.active) return;
+              entrySwipeRef.current.active = false;
+              if (e.changedTouches.length !== 1) return;
+              const t = e.changedTouches[0];
+              const dx = t.clientX - entrySwipeRef.current.x;
+              const dy = t.clientY - entrySwipeRef.current.y;
+              if (Math.abs(dx) < 60 || Math.abs(dy) > Math.abs(dx) * 0.7) return;
+
+              if (dx < 0) {
+                // Swipe left -> next photo or next entry at edge
+                if (entry.photos.length > 1 && photoIdx < entry.photos.length - 1) {
+                  triggerHaptic(6);
+                  setPhotoIdx((i) => i + 1);
+                } else if (hasNextEntry && onNavigateEntry) {
+                  triggerHaptic(8);
+                  onNavigateEntry('next');
+                }
+              } else {
+                // Swipe right -> prev photo or prev entry at edge
+                if (entry.photos.length > 1 && photoIdx > 0) {
+                  triggerHaptic(6);
+                  setPhotoIdx((i) => i - 1);
+                } else if (hasPrevEntry && onNavigateEntry) {
+                  triggerHaptic(8);
+                  onNavigateEntry('prev');
+                }
+              }
+            }}
+          >
             {viewMode === 'work' && activePhoto && (
               <button
                 type="button"
@@ -498,6 +751,7 @@ export function EntryDetailModal({
                     mediaId: activePhoto.mediaId,
                     title: entry.monument || 'Лист каллиграфии',
                     subtitle: `${formatDateRu(entry.date)} · ${meta.label}`,
+                    overrideEditState: activePhoto.editState,
                   })
                 }
                 aria-label="Открыть фото на весь экран с масштабированием"
@@ -507,6 +761,7 @@ export function EntryDetailModal({
                   mediaId={activePhoto.mediaId}
                   variant="full"
                   refreshKey={refreshKey}
+                  overrideEditState={activePhoto.editState}
                   alt={entry.monument || 'Лист каллиграфии'}
                   className="w-full h-full object-contain bg-[var(--surface)]"
                 />
@@ -563,6 +818,7 @@ export function EntryDetailModal({
                     mediaId={activePhoto.mediaId}
                     variant="full"
                     refreshKey={refreshKey}
+                    overrideEditState={activePhoto.editState}
                     alt="Моя работа"
                     className="w-full h-full object-contain bg-[var(--surface)]"
                   />
@@ -623,6 +879,7 @@ export function EntryDetailModal({
                   mediaId={p.mediaId}
                   alt={`Лист ${idx + 1}`}
                   refreshKey={refreshKey}
+                  overrideEditState={p.editState}
                   compactError
                   className="w-full h-full"
                 />
@@ -643,30 +900,74 @@ export function EntryDetailModal({
             </label>
           </div>
 
-          {/* Image actions */}
+          {/* Instant 1-tap Rotate + 3-mode Non-destructive Tone Switcher */}
+          {viewMode === 'work' && activePhoto && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--surface)] border border-[var(--divider)]">
+                {(
+                  [
+                    { id: 'original', label: 'Оригинал' },
+                    { id: 'autoPaper', label: 'Авто-бумага' },
+                    { id: 'cleanInk', label: 'Чистая тушь' },
+                  ] as Array<{ id: ToneMode; label: string }>
+                ).map((modeBtn) => {
+                  const active = currentToneMode === modeBtn.id;
+                  return (
+                    <button
+                      key={modeBtn.id}
+                      type="button"
+                      disabled={toneUpdating}
+                      aria-pressed={active}
+                      onClick={() => void handleSelectToneMode(modeBtn.id)}
+                      className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                        active
+                          ? modeBtn.id === 'cleanInk'
+                            ? 'bg-[#070102] text-white dark:bg-[#FF4D4D] dark:text-white shadow-sm'
+                            : 'bg-[#FF4D4D] text-white shadow-sm'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {modeBtn.id === 'cleanInk' && <Sparkles size={13} />}
+                      {modeBtn.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={rotating}
+                  onClick={() => handleQuickRotate(-90)}
+                  aria-label="Повернуть влево на 90°"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] flex items-center justify-center disabled:opacity-50"
+                >
+                  <RotateCcw size={18} />
+                </button>
+                <button
+                  type="button"
+                  disabled={rotating}
+                  onClick={() => handleQuickRotate(90)}
+                  aria-label="Повернуть вправо на 90°"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] flex items-center justify-center disabled:opacity-50"
+                >
+                  <RotateCw size={18} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Secondary image actions */}
           <div className="flex flex-wrap gap-2">
             {viewMode === 'work' && activePhoto && (
               <>
-                <button
-                  type="button"
-                  disabled={inkUpdating}
-                  onClick={() => void handleToggleCleanInk()}
-                  className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
-                    activeMedia?.meta.editState.cleanInk
-                      ? 'bg-[#F5BC2D] text-[#070102]'
-                      : 'bg-[var(--surface)] text-[var(--text)]'
-                  }`}
-                >
-                  <Sparkles size={16} />
-                  Чистая тушь
-                </button>
                 <button
                   type="button"
                   onClick={() => setEditorOpen(true)}
                   className="min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] text-[var(--text)] text-xs font-medium inline-flex items-center gap-1.5"
                 >
                   <SlidersHorizontal size={16} />
-                  Поворот и перспектива
+                  Наклон и перспектива
                 </button>
                 {entry.photos.length > 1 && entry.coverPhotoId !== activePhoto.id && (
                   <button
@@ -723,12 +1024,23 @@ export function EntryDetailModal({
         {/* Right: metadata & notes */}
         <div className="lg:col-span-5 space-y-5">
           <div className="flex items-start gap-3">
-            <TraditionFlowerBadge tradition={entry.tradition} size={44} />
+            {entry.tradition ? (
+              <TraditionFlowerBadge tradition={entry.tradition} size={44} />
+            ) : (
+              <div className="w-11 h-11 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                <span className="text-lg font-serif text-[var(--text)]">書</span>
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <h2 className="text-xl font-semibold text-[var(--text)]">
                 {entry.monument || 'Лист без названия'}
               </h2>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text-muted)] mt-1">
+                {entry.tradition === null && (
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--divider)] text-[11px] font-medium text-[var(--text)]">
+                    Без традиции
+                  </span>
+                )}
                 {entryMasters.map((m) => (
                   <button
                     key={m.id}
@@ -776,7 +1088,18 @@ export function EntryDetailModal({
 
               <div className="space-y-1">
                 <span className="text-xs text-[var(--text-muted)]">Традиция</span>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void patchEntry({ tradition: null })}
+                    className={`min-h-[40px] rounded-xl text-[11px] font-semibold ${
+                      entry.tradition === null
+                        ? 'bg-[#070102] text-white dark:bg-white dark:text-[#070102]'
+                        : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Без стр.
+                  </button>
                   {TRADITIONS_ORDER.map((t: Tradition) => (
                     <button
                       key={t}
@@ -818,6 +1141,7 @@ export function EntryDetailModal({
                         type="button"
                         onClick={() =>
                           void patchEntry({
+                            tradition: entry.tradition ?? m.tradition,
                             masterIds: active
                               ? entry.masterIds.filter((id) => id !== m.id)
                               : [...entry.masterIds, m.id],
@@ -965,6 +1289,7 @@ export function EntryDetailModal({
       {editorOpen && activeMedia && (
         <FrameEditorModal
           media={activeMedia}
+          initialEditOverride={activePhoto?.editState}
           onSave={handleSaveFrameEdit}
           onClose={() => setEditorOpen(false)}
         />
@@ -973,6 +1298,7 @@ export function EntryDetailModal({
       {viewerTarget && (
         <ImageViewerModal
           mediaId={viewerTarget.mediaId}
+          overrideEditState={viewerTarget.overrideEditState}
           refreshKey={refreshKey}
           title={viewerTarget.title}
           subtitle={viewerTarget.subtitle}
@@ -982,3 +1308,4 @@ export function EntryDetailModal({
     </div>
   );
 }
+

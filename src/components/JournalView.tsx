@@ -7,12 +7,13 @@ import {
   Flag,
   Heart,
   LayoutGrid,
+  ListChecks,
   Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
+import { getTraditionMetaOrNull, TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import type {
   JournalEntry,
   MasterProfile,
@@ -31,12 +32,20 @@ import {
   formatShortDateRu,
   getMonthKeys,
   groupEntriesByDate,
+  isUnsortedEntry,
   pluralize,
 } from '../utils/analytics';
 import { isDemoEntry } from '../utils/demoDetector';
+import {
+  computeEvolutionTriplet,
+  findOnThisPeriodEntry,
+} from '../utils/progressInsights';
+import { triggerHaptic } from '../utils/haptics';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { YumePatternStrip } from './brand/YumePatternStrip';
 import { MediaThumb } from './MediaThumb';
+import { TriageModal } from './TriageModal';
+import { YearHeatmap } from './YearHeatmap';
 
 interface JournalViewProps {
   entries: JournalEntry[];
@@ -53,6 +62,7 @@ interface JournalViewProps {
   onSelectForCompare?: (target: StudioCompareTarget) => void;
   onDeleteEntries: (entryIds: string[]) => Promise<void>;
   onDeleteDemoEntries: () => Promise<void>;
+  onEntryUpdated?: (next: JournalEntry) => void;
 }
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -72,6 +82,7 @@ export function JournalView({
   onSelectForCompare,
   onDeleteEntries,
   onDeleteDemoEntries,
+  onEntryUpdated,
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
@@ -85,6 +96,7 @@ export function JournalView({
   const [deletingBatch, setDeletingBatch] = useState(false);
   const [confirmDeleteDemo, setConfirmDeleteDemo] = useState(false);
   const [deletingDemo, setDeletingDemo] = useState(false);
+  const [triageOpen, setTriageOpen] = useState(false);
 
   useEffect(() => {
     if (forceFeedNonce > 0) {
@@ -96,6 +108,24 @@ export function JournalView({
   }, [forceFeedNonce]);
 
   const demoEntries = useMemo(() => entries.filter((e) => isDemoEntry(e)), [entries]);
+  const unsortedEntries = useMemo(() => entries.filter((e) => isUnsortedEntry(e)), [entries]);
+  const onThisPeriod = useMemo(() => findOnThisPeriodEntry(entries), [entries]);
+  const monumentEvolution = useMemo(
+    () =>
+      filter.monumentQuery.trim().length > 0
+        ? computeEvolutionTriplet(
+            filterEntries(entries, { ...filter, onlyFavorites: false })
+          )
+        : null,
+    [entries, filter]
+  );
+
+  const handleScrollToMonth = (ym: string) => {
+    const el = document.getElementById(`cal-month-${ym}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const effectiveFilter: EntryFilter = useMemo(
     () => ({
@@ -145,7 +175,8 @@ export function JournalView({
     filter.masterIds.length +
     (filter.styleId !== 'all' ? 1 : 0) +
     (filter.monumentQuery.trim() ? 1 : 0) +
-    (filter.onlyNeedsReview ? 1 : 0);
+    (filter.onlyNeedsReview ? 1 : 0) +
+    (filter.onlyUnsorted ? 1 : 0);
 
   const toggleTradition = (t: Tradition) => {
     const next = filter.traditions.includes(t)
@@ -182,6 +213,7 @@ export function JournalView({
       monumentQuery: '',
       onlyFavorites: false,
       onlyNeedsReview: false,
+      onlyUnsorted: false,
     });
   };
 
@@ -229,7 +261,7 @@ export function JournalView({
   const renderEntryCard = (entry: JournalEntry) => {
     const coverPhoto = getCoverPhoto(entry);
     const coverMediaId = coverPhoto?.mediaId;
-    const tMeta = TRADITION_META[entry.tradition];
+    const tMeta = getTraditionMetaOrNull(entry.tradition);
     const entryMasters = entry.masterIds
       .map((id) => masters.find((m) => m.id === id))
       .filter((x): x is MasterProfile => Boolean(x));
@@ -264,6 +296,7 @@ export function JournalView({
             mediaId={coverMediaId}
             variant="full"
             lazy
+            overrideEditState={coverPhoto?.editState}
             alt={entry.monument || `Лист от ${entry.date}`}
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
@@ -326,7 +359,13 @@ export function JournalView({
         <div className="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 min-w-0">
-              <TraditionFlowerBadge tradition={entry.tradition} size={20} />
+              {entry.tradition ? (
+                <TraditionFlowerBadge tradition={entry.tradition} size={20} />
+              ) : (
+                <span className="px-1.5 py-0.5 rounded-md bg-[var(--surface-2)] text-[var(--text-muted)] text-[10px] font-semibold whitespace-nowrap shrink-0">
+                  Без традиции
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -335,7 +374,10 @@ export function JournalView({
                 }}
                 className="text-sm font-semibold text-[var(--text)] truncate text-left hover:underline"
               >
-                {entry.monument || `${tMeta.label} · ${formatShortDateRu(entry.date)}`}
+                {entry.monument ||
+                  (entry.tradition
+                    ? `${tMeta.label} · ${formatShortDateRu(entry.date)}`
+                    : formatShortDateRu(entry.date))}
               </button>
             </div>
 
@@ -360,7 +402,10 @@ export function JournalView({
                   {styleObj.name}
                 </button>
               )}
-              {entryMasters.length === 0 && !styleObj && <span>{tMeta.label}</span>}
+              {entryMasters.length === 0 && !styleObj && entry.tradition && <span>{tMeta.label}</span>}
+              {entryMasters.length === 0 && !styleObj && !entry.tradition && (
+                <span>Мастер не указан</span>
+              )}
             </div>
           </div>
 
@@ -409,7 +454,7 @@ export function JournalView({
     for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
     return (
-      <section key={ym} className="space-y-3">
+      <section key={ym} id={`cal-month-${ym}`} className="space-y-3 scroll-mt-24">
         <h2 className="text-lg font-semibold text-[var(--text)]">{formatMonthTitle(ym)}</h2>
         <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-[var(--text-muted)]">
           {WEEKDAYS.map((w) => (
@@ -426,7 +471,8 @@ export function JournalView({
             const hasEntries = dayList.length > 0;
             const totalPhotos = dayList.reduce((s, e) => s + Math.max(1, e.photos.length), 0);
             const hasReview = dayList.some((e) => e.needsReview);
-            const cover = hasEntries ? getCoverMediaId(dayList[0]) : undefined;
+            const coverPhoto = hasEntries ? getCoverPhoto(dayList[0]) : undefined;
+            const cover = coverPhoto?.mediaId;
 
             return (
               <button
@@ -450,7 +496,12 @@ export function JournalView({
               >
                 {hasEntries ? (
                   <>
-                    <MediaThumb mediaId={cover} alt="" className="w-full h-full object-cover" />
+                    <MediaThumb
+                      mediaId={cover}
+                      overrideEditState={coverPhoto?.editState}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
                     <span className="absolute inset-0 bg-black/22" />
                     <span className="absolute top-1 left-1 px-1 rounded bg-black/65 text-[10px] font-semibold text-white leading-tight">
                       {day}
@@ -579,6 +630,31 @@ export function JournalView({
               <CheckSquare size={14} />
               {selectMode ? 'Готово' : 'Выбрать'}
             </button>
+          )}
+
+          {unsortedEntries.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => onChangeFilter({ ...filter, onlyUnsorted: !filter.onlyUnsorted })}
+                aria-pressed={Boolean(filter.onlyUnsorted)}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors tabular-nums ${
+                  filter.onlyUnsorted
+                    ? 'bg-[#FF4D4D] text-white'
+                    : 'bg-[var(--surface)] text-[var(--text)] border border-[var(--divider-strong)]'
+                }`}
+              >
+                Не разобрано ({unsortedEntries.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTriageOpen(true)}
+                className="min-h-[40px] px-3 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <ListChecks size={14} />
+                Разобрать по одной
+              </button>
+            </>
           )}
 
           <button
@@ -852,6 +928,69 @@ export function JournalView({
               </div>
             )}
 
+            {singleMasterProgress.chronologicalEntries.length >= 2 && (() => {
+              const evo = computeEvolutionTriplet(singleMasterProgress.chronologicalEntries);
+              if (!evo) return null;
+              const stages = [
+                { role: 'Первый лист', shortRole: 'Первый', entry: evo.first },
+                ...(evo.middle ? [{ role: 'Середина пути', shortRole: 'Середина', entry: evo.middle }] : []),
+                ...(evo.latest ? [{ role: 'Свежий лист', shortRole: 'Свежий', entry: evo.latest }] : []),
+              ];
+              return (
+                <div
+                  className="p-3.5 rounded-2xl bg-white/75 dark:bg-black/25 border border-black/[0.06] dark:border-white/[0.08] space-y-2.5"
+                  data-testid="evolution-strip"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                      Эволюция
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(8);
+                        onLaunchStudio({
+                          tab: 'compare',
+                          tradition: singleMaster.tradition,
+                          masterIds: [singleMaster.id],
+                          comparePair: [evo.first.id, (evo.latest ?? evo.first).id],
+                        });
+                      }}
+                      className="text-[11px] font-semibold text-[#FF4D4D] hover:underline inline-flex items-center gap-1"
+                    >
+                      <ArrowLeftRight size={12} />
+                      Открыть в Было / Стало
+                    </button>
+                  </div>
+                  <div className={`grid gap-2.5 sm:max-w-md ${stages.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                    {stages.map((st) => (
+                      <button
+                        key={st.role}
+                        type="button"
+                        onClick={() => onOpenEntry(st.entry)}
+                        className="group text-left space-y-1 min-w-0"
+                      >
+                        <div className="aspect-[4/5] w-full rounded-xl overflow-hidden bg-[var(--bg)] border border-black/[0.06] dark:border-white/[0.08]">
+                          <MediaThumb
+                            mediaId={getCoverMediaId(st.entry)}
+                            alt={st.role}
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
+                          />
+                        </div>
+                        <div className="text-[11px] font-semibold text-[var(--text)] leading-tight whitespace-nowrap">
+                          <span className="sm:hidden">{st.shortRole}</span>
+                          <span className="hidden sm:inline">{st.role}</span>
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)] tabular-nums leading-tight">
+                          {formatShortDateRu(st.entry.date)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
             {singleMasterProgress.chronologicalEntries.length > 0 && (
               <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 rail-fade-mask pr-6">
                 {singleMasterProgress.chronologicalEntries.map((e) => (
@@ -1013,6 +1152,71 @@ export function JournalView({
         </section>
       )}
 
+      {/* Monument-only Evolution Card */}
+      {!singleMaster && filter.monumentQuery.trim().length > 0 && monumentEvolution && monumentEvolution.totalCount >= 2 && (() => {
+        const stages = [
+          { role: 'Первый лист', shortRole: 'Первый', entry: monumentEvolution.first },
+          ...(monumentEvolution.middle ? [{ role: 'Середина пути', shortRole: 'Середина', entry: monumentEvolution.middle }] : []),
+          ...(monumentEvolution.latest ? [{ role: 'Свежий лист', shortRole: 'Свежий', entry: monumentEvolution.latest }] : []),
+        ];
+        return (
+          <section
+            className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-3 animate-fade"
+            data-testid="monument-evolution-strip"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                  Эволюция · {filter.monumentQuery.trim()}
+                </div>
+                <div className="text-xs text-[var(--text-muted)] tabular-nums mt-0.5">
+                  {monumentEvolution.totalCount}{' '}
+                  {pluralize(monumentEvolution.totalCount, 'запись', 'записи', 'записей')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  onLaunchStudio({
+                    tab: 'compare',
+                    comparePair: [
+                      monumentEvolution.first.id,
+                      (monumentEvolution.latest ?? monumentEvolution.first).id,
+                    ],
+                  });
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <ArrowLeftRight size={14} />
+                Открыть в Было / Стало
+              </button>
+            </div>
+            <div className={`grid gap-2.5 sm:max-w-md ${stages.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {stages.map((st) => (
+                <button
+                  key={st.role}
+                  type="button"
+                  onClick={() => onOpenEntry(st.entry)}
+                  className="text-left space-y-1 min-w-0"
+                >
+                  <div className="aspect-[4/5] w-full rounded-xl overflow-hidden bg-[var(--bg)] border border-[var(--divider)]">
+                    <MediaThumb mediaId={getCoverMediaId(st.entry)} alt={st.role} className="w-full h-full object-cover" />
+                  </div>
+                  <div className="text-[11px] font-semibold leading-tight whitespace-nowrap">
+                    <span className="sm:hidden">{st.shortRole}</span>
+                    <span className="hidden sm:inline">{st.role}</span>
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                    {formatShortDateRu(st.entry.date)}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Main Content Area — БЕЗ кнопки «Попробовать на примере» */}
       {entries.length === 0 ? (
         <div className="py-10 px-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center text-center gap-5">
@@ -1049,12 +1253,72 @@ export function JournalView({
           </button>
         </div>
       ) : viewMode === 'calendar' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-          {monthKeys.map((ym) => renderCalendarMonth(ym))}
+        <div className="space-y-6">
+          <YearHeatmap entries={entries} onSelectMonth={handleScrollToMonth} />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            {monthKeys.map((ym) => renderCalendarMonth(ym))}
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {filtered.map((entry) => renderEntryCard(entry))}
+        <div className="space-y-4">
+          {viewMode === 'feed' &&
+            !selectMode &&
+            !singleMaster &&
+            !filter.monumentQuery.trim() &&
+            onThisPeriod && (
+              <section
+                className="rounded-3xl bg-[#FBF8F3] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.09] p-3.5 sm:p-4 flex items-center gap-3.5 shadow-sm"
+                data-testid="on-this-period-card"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenEntry(onThisPeriod.memoryEntry)}
+                  className="w-16 h-20 rounded-xl overflow-hidden bg-[var(--bg)] border border-black/[0.06] dark:border-white/[0.08] shrink-0"
+                  aria-label="Открыть прошлую работу"
+                >
+                  <MediaThumb
+                    mediaId={getCoverMediaId(onThisPeriod.memoryEntry)}
+                    alt="Прошлый лист"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#8E7B6A] dark:text-[#BBA794]">
+                    В этот период раньше
+                  </div>
+                  <div className="text-[14px] font-semibold text-[var(--text)] truncate">
+                    {onThisPeriod.label} · {formatShortDateRu(onThisPeriod.memoryEntry.date)}
+                  </div>
+                  {onThisPeriod.memoryEntry.monument && (
+                    <div className="text-[12px] text-[var(--text-muted)] truncate">
+                      {onThisPeriod.memoryEntry.monument}
+                    </div>
+                  )}
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(8);
+                        onLaunchStudio({
+                          tab: 'compare',
+                          comparePair: [
+                            onThisPeriod.memoryEntry.id,
+                            onThisPeriod.recentEntry.id,
+                          ],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#FF4D4D] hover:underline"
+                    >
+                      <ArrowLeftRight size={13} />
+                      Сравнить со свежим
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {filtered.map((entry) => renderEntryCard(entry))}
+          </div>
         </div>
       )}
 
@@ -1108,12 +1372,13 @@ export function JournalView({
                     >
                       <MediaThumb
                         mediaId={dayCover?.mediaId}
+                        overrideEditState={dayCover?.editState}
                         alt=""
                         className="w-12 h-14 rounded-lg shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold truncate">
-                          {e.monument || TRADITION_META[e.tradition].label}
+                          {e.monument || getTraditionMetaOrNull(e.tradition).label}
                         </div>
                         <div className="text-xs text-[var(--text-muted)]">
                           {e.photos.length} {pluralize(e.photos.length, 'лист', 'листа', 'листов')}
@@ -1144,6 +1409,14 @@ export function JournalView({
             </div>
           </div>
         </div>
+      )}
+      {triageOpen && (
+        <TriageModal
+          entries={unsortedEntries.length > 0 ? unsortedEntries : filtered}
+          masters={masters}
+          onClose={() => setTriageOpen(false)}
+          onEntryUpdated={(next) => onEntryUpdated?.(next)}
+        />
       )}
     </div>
   );

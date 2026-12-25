@@ -28,6 +28,7 @@ import {
   getAllEntries,
   getMergedMasters,
   loadSettings,
+  migrateLegacyBlobMediaRecords,
   saveSettings,
 } from './utils/db';
 import {
@@ -55,6 +56,7 @@ import {
 } from './components/AddEntrySheet';
 import { EntryDetailModal } from './components/EntryDetailModal';
 import { PeekSheet } from './components/PeekSheet';
+import { GlossaryPopoverProvider } from './components/GlossaryTermText';
 
 const DESKTOP_TABS: Array<{ id: MainTab; label: string }> = [
   { id: 'journal', label: 'Журнал' },
@@ -111,6 +113,11 @@ export default function App() {
     refreshAll()
       .catch(() => {})
       .finally(() => setReady(true));
+    // Silent non-blocking migration of legacy Blob records to ArrayBuffer (WebKit Bug #188438)
+    const timer = window.setTimeout(() => {
+      void migrateLegacyBlobMediaRecords().catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
   }, [refreshAll]);
 
   // Apply light / dark («Ночная тушь») / system theme & dynamic meta theme-color
@@ -297,6 +304,24 @@ export default function App() {
     await saveSettings(next);
   };
 
+  const handleChangeReaderFontSize = (size: 14 | 16 | 18) => {
+    void handleUpdateSettings({ ...settings, readerFontSize: size });
+  };
+
+  const bookmarks = settings.bookmarks ?? { masters: [], works: [], styles: [] };
+
+  const handleToggleBookmark = (kind: 'masters' | 'works' | 'styles', id: string) => {
+    const current = settings.bookmarks ?? { masters: [], works: [], styles: [] };
+    const list = current[kind];
+    const nextList = list.includes(id)
+      ? list.filter((item) => item !== id)
+      : [...list, id];
+    void handleUpdateSettings({
+      ...settings,
+      bookmarks: { ...current, [kind]: nextList },
+    });
+  };
+
   const handleCompleteOnboarding = async (traditions: Tradition[], seal: AppSettings['seal']) => {
     await handleUpdateSettings({
       ...settings,
@@ -438,7 +463,18 @@ export default function App() {
     await handleDeleteEntries(demoIds);
   };
 
-  const selectedEntry = entries.find((e) => e.id === selectedEntryId) ?? null;
+  const selectedEntryIndex = selectedEntryId
+    ? entries.findIndex((e) => e.id === selectedEntryId)
+    : -1;
+  const selectedEntry = selectedEntryIndex >= 0 ? entries[selectedEntryIndex] : null;
+  const hasPrevEntry = selectedEntryIndex > 0;
+  const hasNextEntry = selectedEntryIndex >= 0 && selectedEntryIndex < entries.length - 1;
+  const handleNavigateEntry = (dir: 'prev' | 'next') => {
+    if (selectedEntryIndex < 0) return;
+    const nextIdx = dir === 'prev' ? selectedEntryIndex - 1 : selectedEntryIndex + 1;
+    const target = entries[nextIdx];
+    if (target) setSelectedEntryId(target.id);
+  };
   const compareCandidateEntry = compareCandidate
     ? entries.find((e) => e.id === compareCandidate.entryId) ?? null
     : null;
@@ -471,6 +507,7 @@ export default function App() {
   };
 
   return (
+    <GlossaryPopoverProvider>
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col">
       {showOnboarding && (
         <OnboardingFlow
@@ -643,6 +680,9 @@ export default function App() {
             onSelectForCompare={handleSelectForCompare}
             onDeleteEntries={handleDeleteEntries}
             onDeleteDemoEntries={handleDeleteDemoEntries}
+            onEntryUpdated={(next) =>
+              setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
+            }
           />
         )}
 
@@ -662,6 +702,8 @@ export default function App() {
             masters={masters}
             styles={INITIAL_STYLES}
             traditionFilter={refTradition}
+            bookmarks={bookmarks}
+            onToggleBookmark={handleToggleBookmark}
             onChangeTradition={setRefTradition}
             onPeek={setPeekTarget}
             onViewMasterProgress={handleViewMasterProgress}
@@ -749,11 +791,15 @@ export default function App() {
 
       {selectedEntry && (
         <EntryDetailModal
+          key={selectedEntry.id}
           entry={selectedEntry}
           masters={masters}
           styles={INITIAL_STYLES}
           settings={settings}
           compareCandidateKey={compareCandidateKey}
+          hasPrevEntry={hasPrevEntry}
+          hasNextEntry={hasNextEntry}
+          onNavigateEntry={handleNavigateEntry}
           onClose={() => setSelectedEntryId(null)}
           onUpdated={(next) =>
             setEntries((prev) => prev.map((e) => (e.id === next.id ? next : e)))
@@ -774,6 +820,10 @@ export default function App() {
         target={peekTarget}
         masters={masters}
         styles={INITIAL_STYLES}
+        readerFontSize={settings.readerFontSize ?? 16}
+        onChangeReaderFontSize={handleChangeReaderFontSize}
+        bookmarks={bookmarks}
+        onToggleBookmark={handleToggleBookmark}
         onClose={() => setPeekTarget(null)}
         onViewMasterProgress={handleViewMasterProgress}
         onOpenMasterInStudio={handleOpenMasterInStudio}
@@ -783,5 +833,6 @@ export default function App() {
         onSwitchTarget={setPeekTarget}
       />
     </div>
+    </GlossaryPopoverProvider>
   );
 }

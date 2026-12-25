@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Brush, Minus, Plus, RotateCcw, X } from 'lucide-react';
 import type { ReferenceAsset } from '../data/referenceAssets';
 import { TRADITION_META } from '../data/catalog';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 import { useMediaUrlState } from '../hooks/useMediaUrl';
 import { buildImageCssFilter } from '../services/mediaUrlCache';
+import type { PhotoEditState } from '../types/models';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 
 export interface ImageViewerModalProps {
@@ -15,6 +18,8 @@ export interface ImageViewerModalProps {
   src?: string | null;
   /** Или mediaId из IndexedDB */
   mediaId?: string;
+  /** Опциональное переопределение фильтров фото (из PhotoItem.editState) */
+  overrideEditState?: Partial<PhotoEditState>;
   /** Опциональный ключ обновления */
   refreshKey?: number;
   /** Или кастомный React-контент (например, ReferenceImage с fallback-заглушкой) */
@@ -58,18 +63,28 @@ export function ImageViewerModal({
   subtitle,
   src,
   mediaId,
+  overrideEditState,
   refreshKey = 0,
   children,
   asset,
   onClose,
   onCopyWork,
 }: ImageViewerModalProps) {
+  useBackStackEntry(true, onClose);
   const mediaState = useMediaUrlState(mediaId, 'full', refreshKey);
   const resolvedSrc = src ?? mediaState.url ?? null;
-  const mediaFilter = !src && mediaId ? buildImageCssFilter(mediaState.meta?.editState) : undefined;
+  const effectiveEdit =
+    mediaState.meta?.editState || overrideEditState
+      ? { ...(mediaState.meta?.editState ?? {}), ...(overrideEditState ?? {}) }
+      : undefined;
+  const mediaFilter = !src && mediaId ? buildImageCssFilter(effectiveEdit) : undefined;
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
+  const edgeSwipe = useEdgeSwipeBack({
+    enabled: scale <= 1.02,
+    onBack: onClose,
+  });
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [dismissOffsetY, setDismissOffsetY] = useState(0);
@@ -327,12 +342,19 @@ export function ImageViewerModal({
   return (
     <div
       className="fixed inset-0 z-[80] text-white flex flex-col animate-fade select-none"
-      style={{ backgroundColor: `rgba(0,0,0,${backdropOpacity})` }}
+      style={{
+        backgroundColor: `rgba(0,0,0,${backdropOpacity * edgeSwipe.backdropOpacity})`,
+        ...edgeSwipe.dragStyle,
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={title}
       data-allow-zoom="true"
       onClick={onClose}
+      onTouchStart={edgeSwipe.handlers.onTouchStart}
+      onTouchMove={edgeSwipe.handlers.onTouchMove}
+      onTouchEnd={edgeSwipe.handlers.onTouchEnd}
+      onTouchCancel={edgeSwipe.handlers.onTouchCancel}
     >
       {/* Шапка просмотрщика */}
       <div

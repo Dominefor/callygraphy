@@ -3,10 +3,28 @@ import { formatDetailedError, type BufferedFileData } from './fileInspect';
 
 export const DEFAULT_EDIT_STATE: PhotoEditState = {
   rotate: 0,
+  tiltDeg: 0,
   cleanInk: false,
+  autoPaper: false,
   contrast: 1,
   brightness: 1,
 };
+
+/**
+ * Computes the minimal scale factor so a rectangle of size (w × h) rotated by `angleDeg`
+ * still completely fills the axis-aligned viewport with zero black corners.
+ */
+export function computeTiltCoverScale(w: number, h: number, angleDeg: number): number {
+  const safeW = Math.max(1, w);
+  const safeH = Math.max(1, h);
+  const rad = Math.abs((angleDeg * Math.PI) / 180);
+  if (rad < 0.0005) return 1;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const scaleX = cos + (safeH / safeW) * sin;
+  const scaleY = cos + (safeW / safeH) * sin;
+  return Number(Math.max(scaleX, scaleY).toFixed(4));
+}
 
 export const PHOTO_QUALITY_PRESETS: Record<
   PhotoQualityPreset,
@@ -428,24 +446,65 @@ export function applyPerspectiveWarp(
 }
 
 /**
- * Неразрушающий фильтр «Чистая тушь» для Canvas-экспорта (коллаж / анимация / сравнение),
- * математически идентичный CSS-фильтру UI:
- * `grayscale(1) contrast(1.42 * contrast) brightness(1.06 * brightness)`.
+ * Неразрушающий фильтр «Авто-бумага» и «Чистая тушь» для Canvas-экспорта
+ * (коллаж / анимация / сравнение), согласованный с CSS-фильтрами UI.
  */
 export function applyCleanInkToCanvas(
   canvas: HTMLCanvasElement,
   cleanInk: boolean,
   contrast = 1,
-  brightness = 1
+  brightness = 1,
+  autoPaper = false
 ): void {
-  if (!cleanInk && Math.abs(contrast - 1) <= 0.001 && Math.abs(brightness - 1) <= 0.001) return;
+  const useAutoPaper = !cleanInk && autoPaper;
+  if (
+    !cleanInk &&
+    !useAutoPaper &&
+    Math.abs(contrast - 1) <= 0.001 &&
+    Math.abs(brightness - 1) <= 0.001
+  ) {
+    return;
+  }
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const data = imgData.data;
 
-  const effContrast = cleanInk ? 1.42 * contrast : contrast;
-  const effBrightness = cleanInk ? 1.06 * brightness : brightness;
+  const effContrast = cleanInk ? 1.42 * contrast : useAutoPaper ? 1.16 * contrast : contrast;
+  const effBrightness = cleanInk
+    ? 1.06 * brightness
+    : useAutoPaper
+      ? 1.1 * brightness
+      : brightness;
+
+  // For autoPaper, estimate warm paper tint from the top 20% brightest pixels
+  let paperR = 255;
+  let paperG = 255;
+  let paperB = 255;
+  if (useAutoPaper) {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let count = 0;
+    const step = Math.max(4, Math.floor(data.length / 4 / 2000) * 4);
+    for (let i = 0; i < data.length; i += step) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (lum > 145) {
+        sumR += r;
+        sumG += g;
+        sumB += b;
+        count++;
+      }
+    }
+    if (count > 20) {
+      paperR = Math.max(170, Math.min(255, sumR / count));
+      paperG = Math.max(170, Math.min(255, sumG / count));
+      paperB = Math.max(170, Math.min(255, sumB / count));
+    }
+  }
 
   for (let i = 0; i < data.length; i += 4) {
     let r = data[i];
@@ -453,11 +512,21 @@ export function applyCleanInkToCanvas(
     let b = data[i + 2];
 
     if (cleanInk) {
-      // ITU-R BT.709 luminance — совпадает со стандартом CSS grayscale(1)
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       r = lum;
       g = lum;
       b = lum;
+    } else if (useAutoPaper) {
+      // Detect strongly saturated red seals so their cinnabar hue is preserved untouched
+      const isRedSeal = r > g * 1.32 && r > b * 1.32 && r > 90;
+      if (!isRedSeal) {
+        // Gentle partial white-balance toward warm rice paper (keeps natural paper tone)
+        const target = 248;
+        const mix = 0.55;
+        r = r * (1 - mix) + Math.min(255, (r / paperR) * target) * mix;
+        g = g * (1 - mix) + Math.min(255, (g / paperG) * target) * mix;
+        b = b * (1 - mix) + Math.min(255, (b / paperB) * target) * mix;
+      }
     }
 
     if (Math.abs(effContrast - 1) > 0.001) {
@@ -535,6 +604,27 @@ export async function renderEditedCanvas(
   }
   ctx.restore();
 
+  const tiltDeg = applyGeom ? editState.tiltDeg ?? 0 : 0;
+  if (applyGeom && Math.abs(tiltDeg) > 0.05) {
+    const coverScale = computeTiltCoverScale(canvas.width, canvas.height, tiltDeg);
+    const tilted = document.createElement('canvas');
+    tilted.width = canvas.width;
+    tilted.height = canvas.height;
+    const tctx = tilted.getContext('2d');
+    if (tctx) {
+      tctx.fillStyle = '#FFFFFF';
+      tctx.fillRect(0, 0, tilted.width, tilted.height);
+      tctx.translate(tilted.width / 2, tilted.height / 2);
+      tctx.rotate((tiltDeg * Math.PI) / 180);
+      tctx.scale(coverScale, coverScale);
+      tctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+      releaseCanvas(canvas);
+      canvas = tilted;
+    } else {
+      releaseCanvas(tilted);
+    }
+  }
+
   if (applyGeom && editState.perspective) {
     const warped = applyPerspectiveWarp(canvas, editState.perspective, maxSide);
     releaseCanvas(canvas);
@@ -561,7 +651,13 @@ export async function renderEditedCanvas(
 
   if (!options?.skipFilters) {
     const useCleanInk = options?.overrideCleanInk ?? editState.cleanInk;
-    applyCleanInkToCanvas(canvas, useCleanInk, editState.contrast ?? 1, editState.brightness ?? 1);
+    applyCleanInkToCanvas(
+      canvas,
+      useCleanInk,
+      editState.contrast ?? 1,
+      editState.brightness ?? 1,
+      Boolean(editState.autoPaper)
+    );
   }
   return canvas;
 }

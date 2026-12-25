@@ -1,5 +1,5 @@
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, canEncodeVideo } from 'mediabunny';
-import type { AspectFormat, SealProfile, Tradition } from '../types/models';
+import type { AnimationTransitionStyle, AspectFormat, SealProfile, Tradition } from '../types/models';
 import { createSealPrng, generateSealSpeckles, hashSealSeed } from '../components/brand/SealStamp';
 import { computeCollageLayout, formatShortDateRu, getCollageAspectSize } from './analytics';
 
@@ -374,6 +374,174 @@ export interface AnimationRenderConfig {
   showSeal: boolean;
   seal: SealProfile;
   bgDark?: boolean;
+  transition?: AnimationTransitionStyle;
+  livingBreath?: boolean;
+  titleCard?: boolean;
+  titleCardPeriod?: string;
+  titleCardCount?: number;
+}
+
+export const ANIMATION_TRANSITION_META: Array<{
+  id: AnimationTransitionStyle;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  { id: 'cut', label: 'Резко (Cut)', shortLabel: 'Резко', desc: 'Лёгкий вес для VK GIF' },
+  { id: 'inkFade', label: 'Проявление тушью', shortLabel: 'Тушь', desc: 'Через рисовую бумагу' },
+  { id: 'scroll', label: 'Разворот свитка', shortLabel: 'Свиток', desc: 'Справа налево с валиком' },
+  { id: 'verticalRoll', label: 'Лента вверх', shortLabel: 'Лента', desc: 'Отлично для сторис 9:16' },
+  { id: 'pageFlip', label: 'Перелистывание', shortLabel: 'Страница', desc: '2.5D изгиб с тенью' },
+  { id: 'cardFlip', label: 'Поворот листа', shortLabel: 'Поворот', desc: '3D-разворот листа' },
+  { id: 'brushWipe', label: 'Мазок-шторка', shortLabel: 'Мазок', desc: 'Органичный край кисти' },
+];
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function computeFittedRect(
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  zoom = 1
+): { dx: number; dy: number; dw: number; dh: number } {
+  const srcRatio = srcW / Math.max(1, srcH);
+  const dstRatio = dstW / Math.max(1, dstH);
+  let dw = dstW;
+  let dh = dstH;
+  if (srcRatio > dstRatio) {
+    dh = dstW / srcRatio;
+  } else {
+    dw = dstH * srcRatio;
+  }
+  dw *= zoom;
+  dh *= zoom;
+  return {
+    dx: (dstW - dw) / 2,
+    dy: (dstH - dh) / 2,
+    dw,
+    dh,
+  };
+}
+
+function drawFrameFitted(
+  ctx: CanvasRenderingContext2D,
+  frame: AnimationFrameInput,
+  w: number,
+  h: number,
+  alpha = 1,
+  zoom = 1,
+  offsetX = 0,
+  offsetY = 0
+): void {
+  if (!frame?.canvas) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const { dx, dy, dw, dh } = computeFittedRect(frame.canvas.width, frame.canvas.height, w, h, zoom);
+  ctx.drawImage(frame.canvas, dx + offsetX, dy + offsetY, dw, dh);
+  ctx.restore();
+}
+
+function drawBrushWipePath(ctx: CanvasRenderingContext2D, w: number, h: number, progress: number): void {
+  const edgeX = w * (1 - progress);
+  const amp = Math.max(12, w * 0.045);
+  const steps = 20;
+  ctx.beginPath();
+  ctx.moveTo(w + amp, 0);
+  ctx.lineTo(edgeX + Math.sin(0) * amp, 0);
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const y = h * t;
+    const wave =
+      Math.sin(t * Math.PI * 5 + progress * 2.4) * amp * 0.65 +
+      Math.sin(t * Math.PI * 11) * amp * 0.28 +
+      Math.cos(t * Math.PI * 3) * amp * 0.2;
+    ctx.lineTo(edgeX + wave, y);
+  }
+  ctx.lineTo(w + amp, h);
+  ctx.closePath();
+}
+
+export function drawTitleCard(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  config: AnimationRenderConfig
+): void {
+  const scale = Math.min(w, h) / 720;
+  const isDark = Boolean(config.bgDark);
+  const bg = isDark ? '#141112' : '#F7F2E8';
+  const fg = isDark ? '#F7F2E8' : '#1E1614';
+  const muted = isDark ? 'rgba(247,242,232,0.68)' : 'rgba(30,22,20,0.62)';
+  const ruleColor = isDark ? 'rgba(247,242,232,0.18)' : 'rgba(30,22,20,0.14)';
+
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle inner frame border inspired by hanging scroll mount
+  const inset = Math.round(34 * scale);
+  ctx.save();
+  ctx.strokeStyle = ruleColor;
+  ctx.lineWidth = Math.max(1.5, 2 * scale);
+  ctx.strokeRect(inset, inset, w - inset * 2, h - inset * 2);
+  ctx.restore();
+
+  const sealSize = Math.round(92 * scale);
+  const sealW = config.seal.shape === 'oval' ? Math.round(sealSize * 0.74) : sealSize;
+  const centerX = w / 2;
+  const centerY = h / 2;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Brand name
+  ctx.fillStyle = fg;
+  ctx.font = `600 ${Math.round(46 * scale)}px "Noto Serif TC", "Songti TC", Georgia, serif`;
+  ctx.fillText('Мечта и тушь', centerX, centerY - Math.round(86 * scale));
+
+  // Decorative hairline
+  ctx.strokeStyle = '#C92A2A';
+  ctx.lineWidth = Math.max(1.5, 2.2 * scale);
+  ctx.beginPath();
+  ctx.moveTo(centerX - Math.round(44 * scale), centerY - Math.round(40 * scale));
+  ctx.lineTo(centerX + Math.round(44 * scale), centerY - Math.round(40 * scale));
+  ctx.stroke();
+
+  // Period
+  if (config.titleCardPeriod) {
+    ctx.fillStyle = muted;
+    ctx.font = `500 ${Math.round(25 * scale)}px Montserrat, sans-serif`;
+    ctx.fillText(config.titleCardPeriod, centerX, centerY + Math.round(4 * scale));
+  }
+
+  // Sheet count
+  if (typeof config.titleCardCount === 'number' && config.titleCardCount > 0) {
+    const n = config.titleCardCount;
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    const word =
+      mod10 === 1 && mod100 !== 11
+        ? 'лист'
+        : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+        ? 'листа'
+        : 'листов';
+    ctx.fillStyle = fg;
+    ctx.font = `600 ${Math.round(28 * scale)}px Montserrat, sans-serif`;
+    ctx.fillText(`${n} ${word}`, centerX, centerY + Math.round(46 * scale));
+  }
+  ctx.restore();
+
+  // Personal red seal centered below
+  drawSealOnCanvas(
+    ctx,
+    config.seal,
+    centerX - sealW / 2,
+    centerY + Math.round(92 * scale),
+    sealSize
+  );
 }
 
 export function drawAnimationScene(
@@ -383,39 +551,168 @@ export function drawAnimationScene(
   current: AnimationFrameInput,
   next: AnimationFrameInput | null,
   blend: number, // 0..1
-  config: AnimationRenderConfig
+  config: AnimationRenderConfig,
+  holdProgress = 0 // 0..1 during hold phase for livingBreath
 ): void {
   const scale = Math.min(w, h) / 720;
-  ctx.fillStyle = config.bgDark ? '#141112' : '#FFFFFF';
+  const bg = config.bgDark ? '#141112' : '#FFFFFF';
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
   if (!current?.canvas) return;
 
-  const drawFitted = (frame: AnimationFrameInput, alpha: number) => {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    const srcRatio = frame.canvas.width / frame.canvas.height;
-    const dstRatio = w / h;
-    let dw = w;
-    let dh = h;
-    let dx = 0;
-    let dy = 0;
-    if (srcRatio > dstRatio) {
-      dh = w / srcRatio;
-      dy = (h - dh) / 2;
-    } else {
-      dw = h * srcRatio;
-      dx = (w - dw) / 2;
-    }
-    ctx.drawImage(frame.canvas, dx, dy, dw, dh);
-    ctx.restore();
-  };
+  const transition: AnimationTransitionStyle = config.transition ?? 'cut';
+  const clampedBlend = Math.max(0, Math.min(1, blend));
+  const eased = easeInOutCubic(clampedBlend);
+  const currentZoom = config.livingBreath ? 1 + 0.05 * Math.max(0, Math.min(1, holdProgress)) : 1;
+  const nextZoom = config.livingBreath ? 1.0 : 1;
 
-  drawFitted(current, 1);
-  if (next && blend > 0) {
-    drawFitted(next, Math.max(0, Math.min(1, blend)));
+  if (!next || clampedBlend <= 0 || transition === 'cut') {
+    const targetFrame = next && clampedBlend >= 0.5 && transition === 'cut' ? next : current;
+    drawFrameFitted(ctx, targetFrame, w, h, 1, currentZoom);
+  } else if (transition === 'inkFade') {
+    // Soft fade through warm rice paper (#F7F2E8) or dark ink wash
+    const washColor = config.bgDark ? '#1B1617' : '#F7F2E8';
+    drawFrameFitted(ctx, current, w, h, 1 - eased, currentZoom);
+    ctx.save();
+    ctx.fillStyle = washColor;
+    ctx.globalAlpha = Math.sin(clampedBlend * Math.PI) * 0.85;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+    drawFrameFitted(ctx, next, w, h, eased, nextZoom);
+  } else if (transition === 'scroll') {
+    // Hanging scroll unrolling right-to-left with shadow & roller edge
+    drawFrameFitted(ctx, current, w, h, 1, currentZoom);
+    const revealX = w * (1 - eased);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(revealX, 0, w - revealX, h);
+    ctx.clip();
+    ctx.fillStyle = bg;
+    ctx.fillRect(revealX, 0, w - revealX, h);
+    drawFrameFitted(ctx, next, w, h, 1, nextZoom);
+    ctx.restore();
+
+    // Vertical cast shadow to the left of the unrolling edge
+    const shadowW = Math.max(16, Math.round(38 * scale));
+    const sGrad = ctx.createLinearGradient(revealX - shadowW, 0, revealX, 0);
+    sGrad.addColorStop(0, 'rgba(7, 1, 2, 0)');
+    sGrad.addColorStop(1, 'rgba(7, 1, 2, 0.36)');
+    ctx.fillStyle = sGrad;
+    ctx.fillRect(revealX - shadowW, 0, shadowW, h);
+
+    // Subtle wooden scroll roller edge
+    const rollerW = Math.max(6, Math.round(14 * scale));
+    const rGrad = ctx.createLinearGradient(revealX - rollerW / 2, 0, revealX + rollerW / 2, 0);
+    rGrad.addColorStop(0, '#6A4C38');
+    rGrad.addColorStop(0.5, '#C8A582');
+    rGrad.addColorStop(1, '#5A3E2D');
+    ctx.fillStyle = rGrad;
+    ctx.fillRect(revealX - rollerW / 2, 0, rollerW, h);
+  } else if (transition === 'verticalRoll') {
+    // Vertical silk feed: current glides up, next rises from bottom
+    const shiftY = Math.round(h * eased);
+    drawFrameFitted(ctx, current, w, h, 1, currentZoom, 0, -shiftY);
+    drawFrameFitted(ctx, next, w, h, 1, nextZoom, 0, h - shiftY);
+    const seamY = h - shiftY;
+    const g = ctx.createLinearGradient(0, seamY - 22 * scale, 0, seamY + 10 * scale);
+    g.addColorStop(0, 'rgba(7,1,2,0)');
+    g.addColorStop(0.68, 'rgba(7,1,2,0.28)');
+    g.addColorStop(1, 'rgba(7,1,2,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, seamY - 22 * scale, w, 32 * scale);
+  } else if (transition === 'pageFlip') {
+    // 2.5D curved page turn rendered with 18 vertical strips + folding shadow & highlight
+    drawFrameFitted(ctx, next, w, h, 1, nextZoom);
+    const strips = 18;
+    const turnEdge = w * (1 - eased);
+    const stripW = Math.ceil(w / strips);
+    const curlHeight = Math.sin(eased * Math.PI) * h * 0.045;
+
+    // Cast shadow onto the next sheet underneath
+    const castW = Math.max(24, w * 0.14 * Math.sin(eased * Math.PI));
+    const castGrad = ctx.createLinearGradient(turnEdge, 0, turnEdge + castW, 0);
+    castGrad.addColorStop(0, 'rgba(7, 1, 2, 0.38)');
+    castGrad.addColorStop(1, 'rgba(7, 1, 2, 0)');
+    ctx.fillStyle = castGrad;
+    ctx.fillRect(turnEdge, 0, castW, h);
+
+    // Offscreen current sheet so strips respect fitted letterboxing
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext('2d')!;
+    octx.fillStyle = config.bgDark ? '#1B1617' : '#F7F2E8';
+    octx.fillRect(0, 0, w, h);
+    drawFrameFitted(octx, current, w, h, 1, currentZoom);
+
+    for (let i = 0; i < strips; i++) {
+      const sx = i * stripW;
+      const sw = Math.min(stripW, w - sx);
+      if (sw <= 0) break;
+      const rel = i / Math.max(1, strips - 1); // 0 = spine, 1 = outer edge
+      const compressedX = sx * (1 - eased);
+      const compressedW = Math.max(1, sw * (1 - eased));
+      const sinWave = Math.sin(rel * Math.PI * 0.5);
+      const topOffset = curlHeight * sinWave * (1 - Math.abs(eased - 0.5) * 0.6);
+      const destH = h - topOffset * 2;
+      ctx.drawImage(off, sx, 0, sw, h, compressedX, topOffset, compressedW + 0.6, destH);
+
+      // Gentle ridge shading and edge highlight
+      const shadeAlpha = Math.sin(eased * Math.PI) * (0.28 * rel);
+      ctx.fillStyle = `rgba(7, 1, 2, ${shadeAlpha.toFixed(3)})`;
+      ctx.fillRect(compressedX, topOffset, compressedW + 0.6, destH);
+    }
+
+    // Crisp paper edge highlight along turning fold
+    const hlW = Math.max(2, Math.round(4 * scale));
+    ctx.fillStyle = 'rgba(255, 250, 240, 0.72)';
+    ctx.fillRect(Math.max(0, turnEdge - hlW), 0, hlW, h);
+  } else if (transition === 'cardFlip') {
+    // 3D card flip: scaleX = |cos(theta)| with depth shadow, swap frame at pi/2
+    const theta = eased * Math.PI;
+    const cosVal = Math.cos(theta);
+    const scaleX = Math.max(0.02, Math.abs(cosVal));
+    const showNext = theta >= Math.PI / 2;
+    const activeFrame = showNext ? next : current;
+    const zoom = showNext ? nextZoom : currentZoom;
+
+    ctx.fillStyle = config.bgDark ? '#0B090A' : '#EDE6D8';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(scaleX, 1 - Math.sin(theta) * 0.04);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    drawFrameFitted(ctx, activeFrame, w, h, 1, zoom);
+
+    // Depth shadow peaking at 90deg edge-on
+    const depth = (1 - scaleX) * 0.42;
+    ctx.fillStyle = `rgba(7, 1, 2, ${depth.toFixed(3)})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  } else if (transition === 'brushWipe') {
+    // Organic wavy brush-edge vertical reveal
+    drawFrameFitted(ctx, current, w, h, 1, currentZoom);
+    ctx.save();
+    drawBrushWipePath(ctx, w, h, eased);
+    ctx.clip();
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    drawFrameFitted(ctx, next, w, h, 1, nextZoom);
+    ctx.restore();
+
+    // Soft ink hairline along the brush edge
+    ctx.save();
+    drawBrushWipePath(ctx, w, h, eased);
+    ctx.strokeStyle = config.bgDark ? 'rgba(247,242,232,0.22)' : 'rgba(20,16,15,0.22)';
+    ctx.lineWidth = Math.max(2, 5 * scale);
+    ctx.stroke();
+    ctx.restore();
   }
 
-  const active = next && blend >= 0.5 ? next : current;
+  const active = next && eased >= 0.5 ? next : current;
 
   if (config.showDate || config.showLabel) {
     const scrimH = Math.round(130 * scale);
@@ -507,8 +804,7 @@ function makeEvenSize(rawW: number, rawH: number): { w: number; h: number } {
 
 /**
  * 100% офлайн экспорт GIF с помощью gifenc.
- * По умолчанию использует пресет 'light' (480px, 64 цвета, rgb444, чётные стороны),
- * обеспечивающий лёгкий вес для автоплея в VK и Telegram.
+ * Для плавных переходов использует ровно 5 промежуточных кадров ради баланса веса и плавности.
  */
 export async function exportAnimationGif(
   frames: AnimationFrameInput[],
@@ -532,30 +828,74 @@ export async function exportAnimationGif(
   canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 
-  const stepItems: Array<{ a: AnimationFrameInput; b: AnimationFrameInput | null; blend: number; delay: number }> = [];
-  const fadeSteps = crossfade && frames.length > 1 ? 3 : 0;
-  const fadeTotalMs = Math.min(300, Math.round(delayMs * 0.38));
-  const holdMs = Math.max(120, delayMs - fadeTotalMs);
+  const resolvedTransition: AnimationTransitionStyle =
+    config.transition ?? (crossfade ? 'inkFade' : 'cut');
+  const effectiveConfig: AnimationRenderConfig = { ...config, transition: resolvedTransition };
+  const isSmooth = resolvedTransition !== 'cut';
+
+  const stepItems: Array<
+    | { kind: 'scene'; a: AnimationFrameInput; b: AnimationFrameInput | null; blend: number; hold: number; delay: number }
+    | { kind: 'title'; delay: number }
+  > = [];
+
+  const transitionSteps = isSmooth && frames.length > 1 ? 5 : 0;
+  const transTotalMs = Math.min(480, Math.round(delayMs * 0.46));
+  const holdMs = Math.max(120, delayMs - transTotalMs);
 
   for (let i = 0; i < frames.length; i++) {
     const cur = frames[i];
+    const isLast = i === frames.length - 1;
     const nxt = frames[(i + 1) % frames.length];
-    stepItems.push({ a: cur, b: null, blend: 0, delay: fadeSteps > 0 ? holdMs : delayMs });
-    if (fadeSteps > 0) {
-      for (let s = 1; s <= fadeSteps; s++) {
+
+    if (config.livingBreath) {
+      const breathSlices = 2;
+      const sliceDelay = Math.max(60, Math.round((transitionSteps > 0 ? holdMs : delayMs) / breathSlices));
+      for (let b = 0; b < breathSlices; b++) {
         stepItems.push({
+          kind: 'scene',
+          a: cur,
+          b: null,
+          blend: 0,
+          hold: breathSlices > 1 ? b / (breathSlices - 1) : 0,
+          delay: sliceDelay,
+        });
+      }
+    } else {
+      stepItems.push({
+        kind: 'scene',
+        a: cur,
+        b: null,
+        blend: 0,
+        hold: 0,
+        delay: transitionSteps > 0 ? holdMs : delayMs,
+      });
+    }
+
+    if (transitionSteps > 0 && !(config.titleCard && isLast)) {
+      for (let s = 1; s <= transitionSteps; s++) {
+        stepItems.push({
+          kind: 'scene',
           a: cur,
           b: nxt,
-          blend: s / (fadeSteps + 1),
-          delay: Math.round(fadeTotalMs / fadeSteps),
+          blend: s / (transitionSteps + 1),
+          hold: config.livingBreath ? 1 : 0,
+          delay: Math.round(transTotalMs / transitionSteps),
         });
       }
     }
   }
 
+  if (config.titleCard) {
+    stepItems.push({ kind: 'title', delay: 1200 });
+  }
+
   for (let i = 0; i < stepItems.length; i++) {
     const item = stepItems[i];
-    drawAnimationScene(ctx, w, h, item.a, item.b, item.blend, config);
+    if (item.kind === 'title') {
+      drawTitleCard(ctx, w, h, effectiveConfig);
+    } else {
+      drawAnimationScene(ctx, w, h, item.a, item.b, item.blend, effectiveConfig, item.hold);
+    }
     const { data } = ctx.getImageData(0, 0, w, h);
     const palette = api.quantize(data, preset.maxColors, { format: preset.quantFormat });
     const index = api.applyPalette(data, palette, preset.quantFormat);
@@ -587,7 +927,6 @@ export async function exportAnimationMp4(
   if (frames.length === 0) throw new Error('Выберите хотя бы 1 кадр');
 
   const rawSize = getCollageAspectSize(config.format, 720);
-  // H.264 requires even dimensions
   const w = rawSize.w % 2 === 0 ? rawSize.w : rawSize.w + 1;
   const h = rawSize.h % 2 === 0 ? rawSize.h : rawSize.h + 1;
 
@@ -595,6 +934,11 @@ export async function exportAnimationMp4(
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+
+  const resolvedTransition: AnimationTransitionStyle =
+    config.transition ?? (crossfade ? 'inkFade' : 'cut');
+  const effectiveConfig: AnimationRenderConfig = { ...config, transition: resolvedTransition };
+  const isSmooth = resolvedTransition !== 'cut';
 
   let supportsWebCodecsAvc = false;
   try {
@@ -618,28 +962,48 @@ export async function exportAnimationMp4(
     await output.start();
 
     const frameSec = delayMs / 1000;
-    const fadeSec = crossfade && frames.length > 1 ? Math.min(0.35, frameSec * 0.35) : 0;
-    const holdSec = Math.max(0.15, frameSec - fadeSec);
-    const fadeSamples = fadeSec > 0 ? 6 : 0;
+    const transSec = isSmooth && frames.length > 1 ? Math.min(0.48, frameSec * 0.42) : 0;
+    const holdSec = Math.max(0.15, frameSec - transSec);
+    const transSamples = transSec > 0 ? 10 : 0;
+    const breathSamples = config.livingBreath ? Math.max(6, Math.round(holdSec * 12)) : 1;
 
     let time = 0;
     for (let i = 0; i < frames.length; i++) {
       const cur = frames[i];
+      const isLast = i === frames.length - 1;
       const nxt = frames[(i + 1) % frames.length];
 
-      drawAnimationScene(ctx, w, h, cur, null, 0, config);
-      await source.add(time, holdSec);
-      time += holdSec;
+      const hdt = holdSec / breathSamples;
+      for (let b = 0; b < breathSamples; b++) {
+        const hp = breathSamples > 1 ? b / (breathSamples - 1) : 0;
+        drawAnimationScene(ctx, w, h, cur, null, 0, effectiveConfig, hp);
+        await source.add(time, hdt);
+        time += hdt;
+      }
 
-      if (fadeSamples > 0) {
-        const dt = fadeSec / fadeSamples;
-        for (let s = 1; s <= fadeSamples; s++) {
-          drawAnimationScene(ctx, w, h, cur, nxt, s / (fadeSamples + 1), config);
+      if (transSamples > 0 && !(config.titleCard && isLast)) {
+        const dt = transSec / transSamples;
+        for (let s = 1; s <= transSamples; s++) {
+          drawAnimationScene(
+            ctx,
+            w,
+            h,
+            cur,
+            nxt,
+            s / (transSamples + 1),
+            effectiveConfig,
+            config.livingBreath ? 1 : 0
+          );
           await source.add(time, dt);
           time += dt;
         }
       }
       if (onProgress) onProgress(Math.round(((i + 1) / frames.length) * 100));
+    }
+
+    if (config.titleCard) {
+      drawTitleCard(ctx, w, h, effectiveConfig);
+      await source.add(time, 1.2);
     }
 
     await output.finalize();
@@ -689,6 +1053,12 @@ export async function exportAnimationMp4(
   );
 }
 
+export interface ComparisonOverlayTransform {
+  offsetX: number; // normalized relative to canvas width (-0.6..0.6)
+  offsetY: number; // normalized relative to canvas height (-0.6..0.6)
+  scale: number;   // 0.6..1.8
+}
+
 export function renderComparisonToCanvas(
   left: HTMLCanvasElement,
   right: HTMLCanvasElement,
@@ -697,7 +1067,8 @@ export function renderComparisonToCanvas(
   overlayAlpha: number, // 0..1
   leftLabel: string,
   rightLabel: string,
-  seal?: SealProfile
+  seal?: SealProfile,
+  overlayTransform?: ComparisonOverlayTransform
 ): HTMLCanvasElement {
   const targetH = 1080;
   const targetW = mode === 'sideBySide' ? 1440 : 1080;
@@ -755,6 +1126,14 @@ export function renderComparisonToCanvas(
     drawImageCover(ctx, left, 0, 0, targetW, targetH, 0);
     ctx.save();
     ctx.globalAlpha = overlayAlpha;
+    if (overlayTransform) {
+      const tx = overlayTransform.offsetX * targetW;
+      const ty = overlayTransform.offsetY * targetH;
+      const sc = Math.max(0.6, Math.min(1.8, overlayTransform.scale));
+      ctx.translate(targetW / 2 + tx, targetH / 2 + ty);
+      ctx.scale(sc, sc);
+      ctx.translate(-targetW / 2, -targetH / 2);
+    }
     drawImageCover(ctx, right, 0, 0, targetW, targetH, 0);
     ctx.restore();
     drawLabel(`${leftLabel} / ${rightLabel}`, 24, targetH - 64);

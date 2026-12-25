@@ -13,9 +13,10 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { INITIAL_STYLES, TRADITION_META } from '../data/catalog';
+import { INITIAL_STYLES, getTraditionMetaOrNull } from '../data/catalog';
 import { REFERENCE_ASSETS, type ReferenceAsset } from '../data/referenceAssets';
 import type {
+  AnimationTransitionStyle,
   AppSettings,
   AspectFormat,
   JournalEntry,
@@ -26,16 +27,18 @@ import type {
 } from '../types/models';
 import { formatBytes, formatShortDateRu } from '../utils/analytics';
 import { getMedia } from '../utils/db';
+import { mediaFieldToBlob } from '../utils/mediaStorage';
 import {
-  DEFAULT_EDIT_STATE,
   loadImageFromBlob,
   releaseCanvas,
   renderEditedCanvas,
 } from '../utils/image';
 import {
+  ANIMATION_TRANSITION_META,
   canvasToPngBlob,
   type CollageBgMode,
   drawAnimationScene,
+  drawTitleCard,
   exportAnimationGif,
   exportAnimationMp4,
   GIF_QUALITY_PRESETS,
@@ -52,9 +55,77 @@ import {
   type StudioFilterState,
   type StudioFrameCandidate,
 } from '../utils/studioFilters';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 import { FramePickerGrid } from './FramePickerGrid';
 import { MediaImage } from './MediaImage';
 import { ReferenceImage } from './ReferenceImage';
+import {
+  DEFAULT_OVERLAY_TRANSFORM,
+  loadStudioDrafts,
+  saveStudioDrafts,
+  type OverlayTransform,
+} from '../utils/studioDrafts';
+import { triggerHaptic } from '../utils/haptics';
+
+function TransitionMiniIcon({ id, active }: { id: AnimationTransitionStyle; active: boolean }) {
+  const stroke = active ? '#FFFFFF' : 'currentColor';
+  const accent = active ? 'rgba(255,255,255,0.55)' : '#FF4D4D';
+  switch (id) {
+    case 'cut':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="2" y="3" width="13" height="16" rx="2" fill="none" stroke={stroke} strokeWidth="1.6" />
+          <line x1="18" y1="2" x2="18" y2="20" stroke={accent} strokeWidth="1.8" strokeDasharray="2 2" />
+          <rect x="21" y="3" width="13" height="16" rx="2" fill="none" stroke={stroke} strokeWidth="1.6" />
+        </svg>
+      );
+    case 'inkFade':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="4" y="3" width="16" height="16" rx="2" fill="none" stroke={stroke} strokeWidth="1.5" opacity="0.55" />
+          <rect x="16" y="3" width="16" height="16" rx="2" fill={accent} opacity="0.35" stroke={stroke} strokeWidth="1.5" />
+        </svg>
+      );
+    case 'scroll':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="4" y="3" width="22" height="16" rx="1.5" fill="none" stroke={stroke} strokeWidth="1.5" />
+          <rect x="26" y="1.5" width="4.5" height="19" rx="2" fill={accent} stroke={stroke} strokeWidth="1.3" />
+          <path d="M22 11H12M15 8l-3 3 3 3" fill="none" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'verticalRoll':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="9" y="2" width="18" height="7" rx="1.5" fill="none" stroke={stroke} strokeWidth="1.4" opacity="0.55" />
+          <rect x="9" y="12" width="18" height="8" rx="1.5" fill={accent} opacity="0.3" stroke={stroke} strokeWidth="1.5" />
+          <path d="M18 17V6M15.5 8.5 18 6l2.5 2.5" fill="none" stroke={stroke} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'pageFlip':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="4" y="3" width="14" height="16" rx="1.5" fill="none" stroke={stroke} strokeWidth="1.4" />
+          <path d="M18 3C24 2.5 29 5 32 7v12c-3-1.5-8-3-14 0V3z" fill={accent} opacity="0.35" stroke={stroke} strokeWidth="1.5" />
+        </svg>
+      );
+    case 'cardFlip':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <polygon points="11,4 25,2 25,20 11,18" fill={accent} opacity="0.35" stroke={stroke} strokeWidth="1.6" />
+          <path d="M6 11h3M27 11h3" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
+    case 'brushWipe':
+      return (
+        <svg viewBox="0 0 36 22" className="w-8 h-5" aria-hidden="true">
+          <rect x="4" y="3" width="28" height="16" rx="2" fill="none" stroke={stroke} strokeWidth="1.4" />
+          <path d="M18 3c2 3-3 5 0 8s-2 5 0 8h12a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H18z" fill={accent} opacity="0.45" />
+        </svg>
+      );
+  }
+}
 
 interface StudioViewProps {
   entries: JournalEntry[];
@@ -150,27 +221,35 @@ export function StudioView({
   onConsumePrefill,
   onChangeTraditionTheme,
 }: StudioViewProps) {
+  const initialDraftsRef = useRef<ReturnType<typeof loadStudioDrafts> | null>(null);
+  if (!initialDraftsRef.current) {
+    initialDraftsRef.current = loadStudioDrafts(settings.seal.enabledByDefault);
+  }
+  const initialDrafts = initialDraftsRef.current;
+
   const [subTab, setSubTab] = useState<StudioSubTab>('collage');
-  const [format, setFormat] = useState<AspectFormat>('4:5');
+  const [format, setFormat] = useState<AspectFormat>(initialDrafts.format);
   const [studioFilter, setStudioFilter] = useState<StudioFilterState>(DEFAULT_STUDIO_FILTER);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
 
   // Collage settings
-  const [bgMode, setBgMode] = useState<CollageBgMode>('yume');
-  const [padding, setPadding] = useState(28);
-  const [showDates, setShowDates] = useState(true);
-  const [headerTitle, setHeaderTitle] = useState('Мой путь каллиграфии');
-  const [headerSubtitle, setHeaderSubtitle] = useState('');
-  const [showSeal, setShowSeal] = useState(settings.seal.enabledByDefault);
-  const [sealCorner, setSealCorner] = useState<'br' | 'bl' | 'tr' | 'tl'>('br');
-  const [layoutVariant, setLayoutVariant] = useState<0 | 1>(0);
+  const [bgMode, setBgMode] = useState<CollageBgMode>(initialDrafts.collage.bgMode);
+  const [padding, setPadding] = useState(initialDrafts.collage.padding);
+  const [showDates, setShowDates] = useState(initialDrafts.collage.showDates);
+  const [headerTitle, setHeaderTitle] = useState(initialDrafts.collage.headerTitle);
+  const [headerSubtitle, setHeaderSubtitle] = useState(initialDrafts.collage.headerSubtitle);
+  const [showSeal, setShowSeal] = useState(initialDrafts.collage.showSeal);
+  const [sealCorner, setSealCorner] = useState<'br' | 'bl' | 'tr' | 'tl'>(initialDrafts.collage.sealCorner);
+  const [layoutVariant, setLayoutVariant] = useState<0 | 1>(initialDrafts.collage.layoutVariant);
 
-  // Animation settings (по умолчанию Лёгкий GIF и кроссфейд выключен ради веса для VK / TG)
-  const [speedMs, setSpeedMs] = useState(1000);
-  const [crossfade, setCrossfade] = useState(false);
-  const [gifQuality, setGifQuality] = useState<GifQualityPreset>('light');
+  // Animation settings (по умолчанию Лёгкий GIF и Резкий переход ради веса для VK / TG)
+  const [speedMs, setSpeedMs] = useState(initialDrafts.animation.speedMs);
+  const [transitionStyle, setTransitionStyle] = useState<AnimationTransitionStyle>(initialDrafts.animation.transitionStyle);
+  const [livingBreath, setLivingBreath] = useState(initialDrafts.animation.livingBreath);
+  const [titleCard, setTitleCard] = useState(initialDrafts.animation.titleCard);
+  const [gifQuality, setGifQuality] = useState<GifQualityPreset>(initialDrafts.animation.gifQuality);
   const [animPlaying, setAnimPlaying] = useState(true);
-  const [animShowLabel, setAnimShowLabel] = useState(true);
+  const [animShowLabel, setAnimShowLabel] = useState(initialDrafts.animation.animShowLabel);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [lastAnimExport, setLastAnimExport] = useState<LastAnimationExport | null>(null);
@@ -179,11 +258,70 @@ export function StudioView({
   const [compareSource, setCompareSource] = useState<'twoEntries' | 'workVsRef'>('twoEntries');
   const [leftSlot, setLeftSlot] = useState<CompareSlot | null>(null);
   const [rightSlot, setRightSlot] = useState<CompareSlot | null>(null);
-  const [compareMode, setCompareMode] = useState<'slider' | 'sideBySide' | 'overlay'>('slider');
+  const [compareMode, setCompareMode] = useState<'slider' | 'sideBySide' | 'overlay'>(initialDrafts.compare.compareMode);
   const [splitPos, setSplitPos] = useState(50);
-  const [overlayAlpha, setOverlayAlpha] = useState(50);
+  const [overlayAlpha, setOverlayAlpha] = useState(initialDrafts.compare.overlayAlpha);
+  const [overlayTransform, setOverlayTransform] = useState<OverlayTransform>(
+    initialDrafts.compare.overlayTransform
+  );
+  const [aligningOverlay, setAligningOverlay] = useState(false);
   const [cleanLeft, setCleanLeft] = useState(false);
   const [cleanRight, setCleanRight] = useState(false);
+  const overlayPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const overlayGestureRef = useRef<{
+    lastX: number;
+    lastY: number;
+    lastDist: number | null;
+  }>({ lastX: 0, lastY: 0, lastDist: null });
+
+  // Persist Studio drafts cleanly across visits
+  useEffect(() => {
+    saveStudioDrafts({
+      format,
+      collage: {
+        bgMode,
+        padding,
+        showDates,
+        headerTitle,
+        headerSubtitle,
+        showSeal,
+        sealCorner,
+        layoutVariant,
+      },
+      animation: {
+        speedMs,
+        transitionStyle,
+        livingBreath,
+        titleCard,
+        gifQuality,
+        animShowLabel,
+      },
+      compare: {
+        compareMode,
+        overlayAlpha,
+        overlayTransform,
+      },
+    });
+  }, [
+    format,
+    bgMode,
+    padding,
+    showDates,
+    headerTitle,
+    headerSubtitle,
+    showSeal,
+    sealCorner,
+    layoutVariant,
+    speedMs,
+    transitionStyle,
+    livingBreath,
+    titleCard,
+    gifQuality,
+    animShowLabel,
+    compareMode,
+    overlayAlpha,
+    overlayTransform,
+  ]);
 
   // Compare gallery picker modal state
   const [comparePickerSide, setComparePickerSide] = useState<'left' | 'right' | null>(null);
@@ -191,6 +329,12 @@ export function StudioView({
   const [comparePickerFilter, setComparePickerFilter] = useState<StudioFilterState>({
     ...DEFAULT_STUDIO_FILTER,
     scope: 'allSheets',
+  });
+
+  useBackStackEntry(comparePickerSide !== null, () => setComparePickerSide(null));
+  const comparePickerSwipe = useEdgeSwipeBack({
+    enabled: comparePickerSide !== null,
+    onBack: () => setComparePickerSide(null),
   });
 
   const collageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -339,13 +483,19 @@ export function StudioView({
       for (const cand of selectedCandidates) {
         const media = await getMedia(cand.mediaId);
         if (!media) continue;
-        const canvas = await renderEditedCanvas(media.fullBlob, media.meta.editState, {
+        const fullBlob = mediaFieldToBlob(
+          media.fullBuffer ?? media.fullBlob,
+          media.meta.mimeType || 'image/jpeg'
+        );
+        if (!fullBlob) continue;
+        const mergedEdit = { ...media.meta.editState, ...(cand.editState ?? {}) };
+        const canvas = await renderEditedCanvas(fullBlob, mergedEdit, {
           maxSide: 840,
           geometryBaked: media.meta.geometryBaked,
         });
         const mName =
           masters.find((m) => cand.masterIds.includes(m.id))?.name ??
-          TRADITION_META[cand.tradition].label;
+          getTraditionMetaOrNull(cand.tradition).label;
         decoded.push({ key: cand.key, canvas, date: cand.date, label: mName });
       }
       if (!cancelled) {
@@ -432,6 +582,14 @@ export function StudioView({
       return;
     }
 
+    const sortedDates = frames.map((f) => f.date).filter(Boolean).sort();
+    const titleCardPeriod =
+      sortedDates.length === 0
+        ? ''
+        : sortedDates[0] === sortedDates[sortedDates.length - 1]
+        ? formatShortDateRu(sortedDates[0])
+        : `${formatShortDateRu(sortedDates[0])} — ${formatShortDateRu(sortedDates[sortedDates.length - 1])}`;
+
     const cfg = {
       format,
       showDate: showDates,
@@ -439,16 +597,24 @@ export function StudioView({
       showSeal,
       seal: settings.seal,
       bgDark: settings.theme === 'dark',
+      transition: transitionStyle,
+      livingBreath,
+      titleCard,
+      titleCardPeriod,
+      titleCardCount: frames.length,
     };
 
-    if (!animPlaying || frames.length === 1) {
-      drawAnimationScene(ctx, w, h, frames[0], null, 0, cfg);
+    if (!animPlaying || (frames.length === 1 && !titleCard && !livingBreath)) {
+      drawAnimationScene(ctx, w, h, frames[0], null, 0, cfg, 0);
       return;
     }
 
     let raf = 0;
     const start = performance.now();
-    const fadeDur = crossfade ? Math.min(300, speedMs * 0.38) : 0;
+    const isSmooth = transitionStyle !== 'cut';
+    const transDur = isSmooth && frames.length > 1 ? Math.min(480, speedMs * 0.46) : 0;
+    const titleDur = titleCard ? 1200 : 0;
+
     const tick = (now: number) => {
       const liveFrames = loadedFramesRef.current;
       if (liveFrames.length === 0) {
@@ -456,18 +622,38 @@ export function StudioView({
         return;
       }
       const elapsed = Math.max(0, now - start);
-      const totalDuration = liveFrames.length * speedMs;
+      const bodyDuration = liveFrames.length * speedMs;
+      const totalDuration = bodyDuration + titleDur;
       const cycle = elapsed % totalDuration;
+
+      if (titleCard && cycle >= bodyDuration) {
+        drawTitleCard(ctx, w, h, cfg);
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+
       const idx = Math.min(liveFrames.length - 1, Math.floor(cycle / speedMs));
       const local = cycle - idx * speedMs;
+      const isLast = idx === liveFrames.length - 1;
       const cur = liveFrames[idx];
       const nxt = liveFrames[(idx + 1) % liveFrames.length];
+      const holdDur = Math.max(1, speedMs - (transDur > 0 && !(titleCard && isLast) ? transDur : 0));
+      const holdProgress = Math.max(0, Math.min(1, local / holdDur));
       let blend = 0;
-      if (liveFrames.length > 1 && fadeDur > 0 && local > speedMs - fadeDur) {
-        blend = (local - (speedMs - fadeDur)) / fadeDur;
+      if (liveFrames.length > 1 && transDur > 0 && !(titleCard && isLast) && local > speedMs - transDur) {
+        blend = (local - (speedMs - transDur)) / transDur;
       }
       if (cur?.canvas) {
-        drawAnimationScene(ctx, w, h, cur, blend > 0 && nxt?.canvas ? nxt : null, blend, cfg);
+        drawAnimationScene(
+          ctx,
+          w,
+          h,
+          cur,
+          blend > 0 && nxt?.canvas ? nxt : null,
+          blend,
+          cfg,
+          holdProgress
+        );
       }
       raf = requestAnimationFrame(tick);
     };
@@ -478,7 +664,9 @@ export function StudioView({
     framesVersion,
     format,
     speedMs,
-    crossfade,
+    transitionStyle,
+    livingBreath,
+    titleCard,
     animPlaying,
     showDates,
     animShowLabel,
@@ -523,7 +711,7 @@ export function StudioView({
       e.photos[0];
     return {
       label: formatShortDateRu(e.date),
-      title: e.monument || TRADITION_META[e.tradition].label,
+      title: e.monument || getTraditionMetaOrNull(e.tradition).label,
       date: formatShortDateRu(e.date),
       mediaId: photo?.mediaId,
     };
@@ -546,7 +734,12 @@ export function StudioView({
       if (slot.kind === 'entryRef') {
         const media = await getMedia(slot.mediaId);
         if (!media) return null;
-        return renderEditedCanvas(media.fullBlob, media.meta.editState, {
+        const fullBlob = mediaFieldToBlob(
+          media.fullBuffer ?? media.fullBlob,
+          media.meta.mimeType || 'image/jpeg'
+        );
+        if (!fullBlob) return null;
+        return renderEditedCanvas(fullBlob, media.meta.editState, {
           overrideCleanInk: overrideClean || media.meta.editState.cleanInk,
           maxSide: 960,
           geometryBaked: media.meta.geometryBaked,
@@ -561,8 +754,14 @@ export function StudioView({
       if (!photo) return null;
       const media = await getMedia(photo.mediaId);
       if (!media) return null;
-      return renderEditedCanvas(media.fullBlob, media.meta.editState, {
-        overrideCleanInk: overrideClean || media.meta.editState.cleanInk,
+      const fullBlob = mediaFieldToBlob(
+        media.fullBuffer ?? media.fullBlob,
+        media.meta.mimeType || 'image/jpeg'
+      );
+      if (!fullBlob) return null;
+      const mergedEdit = { ...media.meta.editState, ...(photo.editState ?? {}) };
+      return renderEditedCanvas(fullBlob, mergedEdit, {
+        overrideCleanInk: overrideClean || mergedEdit.cleanInk,
         maxSide: 960,
         geometryBaked: media.meta.geometryBaked,
       });
@@ -629,7 +828,8 @@ export function StudioView({
       overlayAlpha / 100,
       leftMeta.label || 'Было',
       rightMeta.label || 'Стало',
-      showSeal ? settings.seal : undefined
+      showSeal ? settings.seal : undefined,
+      compareMode === 'overlay' ? overlayTransform : undefined
     );
     const dst = comparePreviewRef.current;
     dst.width = out.width;
@@ -643,6 +843,7 @@ export function StudioView({
     compareMode,
     splitPos,
     overlayAlpha,
+    overlayTransform,
     leftSlot,
     rightSlot,
     compareSource,
@@ -686,6 +887,14 @@ export function StudioView({
     }
   };
 
+  const buildTitleCardPeriod = () => {
+    const sorted = loadedFramesRef.current.map((f) => f.date).filter(Boolean).sort();
+    if (sorted.length === 0) return '';
+    return sorted[0] === sorted[sorted.length - 1]
+      ? formatShortDateRu(sorted[0])
+      : `${formatShortDateRu(sorted[0])} — ${formatShortDateRu(sorted[sorted.length - 1])}`;
+  };
+
   const handleExportGif = async (presetOverride?: GifQualityPreset) => {
     if (loadedFramesRef.current.length === 0) return;
     const presetToUse = presetOverride ?? gifQuality;
@@ -705,9 +914,14 @@ export function StudioView({
           showSeal,
           seal: settings.seal,
           bgDark: settings.theme === 'dark',
+          transition: transitionStyle,
+          livingBreath,
+          titleCard,
+          titleCardPeriod: buildTitleCardPeriod(),
+          titleCardCount: loadedFramesRef.current.length,
         },
         speedMs,
-        crossfade,
+        transitionStyle !== 'cut',
         setExportProgress,
         presetToUse
       );
@@ -745,9 +959,14 @@ export function StudioView({
           showSeal,
           seal: settings.seal,
           bgDark: settings.theme === 'dark',
+          transition: transitionStyle,
+          livingBreath,
+          titleCard,
+          titleCardPeriod: buildTitleCardPeriod(),
+          titleCardCount: loadedFramesRef.current.length,
         },
         speedMs,
-        crossfade,
+        transitionStyle !== 'cut',
         setExportProgress
       );
       const filename = `yume-calligraphy-${getExportYear()}.${ext}`;
@@ -1164,6 +1383,46 @@ export function StudioView({
             {renderFormatAndPicker()}
 
             <div className="p-4 rounded-2xl bg-[var(--surface)] space-y-4">
+              {/* Карусель 7 стилей перехода */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">
+                    Переход
+                  </span>
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                    {ANIMATION_TRANSITION_META.find((t) => t.id === transitionStyle)?.desc}
+                  </span>
+                </div>
+                <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1 sm:grid sm:grid-cols-4 xl:grid-cols-7 sm:gap-1.5 sm:overflow-visible sm:mx-0 sm:px-0">
+                  {ANIMATION_TRANSITION_META.map((tr) => {
+                    const active = transitionStyle === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setTransitionStyle(tr.id)}
+                        className={`shrink-0 min-w-[78px] sm:min-w-0 min-h-[62px] px-1 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors overflow-hidden ${
+                          active
+                            ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white shadow-sm'
+                            : 'bg-[var(--bg)] border-[var(--divider)] text-[var(--text)] hover:border-[var(--divider-strong)]'
+                        }`}
+                      >
+                        <TransitionMiniIcon id={tr.id} active={active} />
+                        <span className="text-[10px] font-semibold leading-none whitespace-nowrap tracking-tight">
+                          {tr.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {transitionStyle !== 'cut' && (
+                  <p className="text-[11px] text-[#A66E00] dark:text-[#F8D46E] leading-relaxed">
+                    Для плавных 3D-переходов и лёгкого веса лучше экспортировать в MP4. В GIF используется 5 промежуточных кадров.
+                  </p>
+                )}
+              </div>
+
               {/* Размер и вес GIF */}
               <div className="space-y-1.5">
                 <span className="text-xs font-semibold text-[var(--text-muted)]">
@@ -1223,12 +1482,23 @@ export function StudioView({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => setCrossfade((v) => !v)}
+                  aria-pressed={livingBreath}
+                  onClick={() => setLivingBreath((v) => !v)}
                   className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
-                    crossfade ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                    livingBreath ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
                   }`}
                 >
-                  Плавный кроссфейд
+                  Живое дыхание
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={titleCard}
+                  onClick={() => setTitleCard((v) => !v)}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold ${
+                    titleCard ? 'bg-[var(--text)] text-[var(--bg)]' : 'bg-[var(--bg)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  Финальный титульный кадр
                 </button>
                 <button
                   type="button"
@@ -1259,12 +1529,6 @@ export function StudioView({
                 </button>
               </div>
 
-              {crossfade && (
-                <p className="text-[11px] text-[#A66E00] dark:text-[#F8D46E] leading-relaxed">
-                  Плавный кроссфейд увеличивает вес GIF примерно в 2–3 раза. Для лёгкой отправки в VK/TG отключите его или выберите MP4.
-                </p>
-              )}
-
               <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                 <strong>MP4 · Рекомендуем для VK, TG и сторис (обычно в 5× легче GIF)</strong>. GIF в режиме «Лёгкий» оптимизирован до 480px и 64 цветов для плавного автоплея.
               </p>
@@ -1277,12 +1541,92 @@ export function StudioView({
       {subTab === 'compare' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7 space-y-3">
-            <div className="p-3 rounded-2xl bg-[var(--surface)] flex items-center justify-center min-h-[320px]">
+            <div
+              className={`relative p-3 rounded-2xl bg-[var(--surface)] flex items-center justify-center min-h-[320px] select-none ${
+                compareMode === 'overlay' && aligningOverlay ? 'ring-2 ring-[#FF4D4D]' : ''
+              }`}
+            >
               <canvas
                 ref={comparePreviewRef}
                 data-testid="compare-canvas"
-                className="max-w-full max-h-[60vh] rounded-xl bg-white"
+                className={`max-w-full max-h-[60vh] rounded-xl bg-white ${
+                  compareMode === 'overlay' && aligningOverlay
+                    ? 'cursor-grab active:cursor-grabbing touch-none'
+                    : ''
+                }`}
+                onPointerDown={(e) => {
+                  if (compareMode !== 'overlay' || !aligningOverlay) return;
+                  (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                  overlayPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                  const pts = Array.from(overlayPointersRef.current.values());
+                  if (pts.length === 1) {
+                    overlayGestureRef.current = { lastX: pts[0].x, lastY: pts[0].y, lastDist: null };
+                  } else if (pts.length === 2) {
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    overlayGestureRef.current = {
+                      lastX: (pts[0].x + pts[1].x) / 2,
+                      lastY: (pts[0].y + pts[1].y) / 2,
+                      lastDist: dist,
+                    };
+                  }
+                }}
+                onPointerMove={(e) => {
+                  if (compareMode !== 'overlay' || !aligningOverlay) return;
+                  if (!overlayPointersRef.current.has(e.pointerId)) return;
+                  overlayPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const w = Math.max(1, rect.width);
+                  const h = Math.max(1, rect.height);
+                  const pts = Array.from(overlayPointersRef.current.values());
+
+                  if (pts.length === 1) {
+                    const dx = (pts[0].x - overlayGestureRef.current.lastX) / w;
+                    const dy = (pts[0].y - overlayGestureRef.current.lastY) / h;
+                    overlayGestureRef.current.lastX = pts[0].x;
+                    overlayGestureRef.current.lastY = pts[0].y;
+                    overlayGestureRef.current.lastDist = null;
+                    setOverlayTransform((prev) => ({
+                      ...prev,
+                      offsetX: Math.max(-0.6, Math.min(0.6, prev.offsetX + dx)),
+                      offsetY: Math.max(-0.6, Math.min(0.6, prev.offsetY + dy)),
+                    }));
+                  } else if (pts.length === 2) {
+                    const cx = (pts[0].x + pts[1].x) / 2;
+                    const cy = (pts[0].y + pts[1].y) / 2;
+                    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+                    const prevDist = overlayGestureRef.current.lastDist;
+                    const dx = (cx - overlayGestureRef.current.lastX) / w;
+                    const dy = (cy - overlayGestureRef.current.lastY) / h;
+                    const ratio = prevDist && prevDist > 8 ? dist / prevDist : 1;
+                    overlayGestureRef.current = { lastX: cx, lastY: cy, lastDist: dist };
+                    setOverlayTransform((prev) => ({
+                      offsetX: Math.max(-0.6, Math.min(0.6, prev.offsetX + dx)),
+                      offsetY: Math.max(-0.6, Math.min(0.6, prev.offsetY + dy)),
+                      scale: Math.max(0.6, Math.min(1.8, prev.scale * ratio)),
+                    }));
+                  }
+                }}
+                onPointerUp={(e) => {
+                  overlayPointersRef.current.delete(e.pointerId);
+                  if (overlayPointersRef.current.size < 2) {
+                    overlayGestureRef.current.lastDist = null;
+                  }
+                  const rem = Array.from(overlayPointersRef.current.values());
+                  if (rem.length === 1) {
+                    overlayGestureRef.current.lastX = rem[0].x;
+                    overlayGestureRef.current.lastY = rem[0].y;
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  overlayPointersRef.current.delete(e.pointerId);
+                  overlayGestureRef.current.lastDist = null;
+                }}
               />
+              {compareMode === 'overlay' && aligningOverlay && (
+                <div className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/70 text-white text-[11px] font-semibold">
+                  Двигайте и щипайте 2-й кадр
+                </div>
+              )}
             </div>
 
             {compareMode === 'slider' && (
@@ -1303,20 +1647,76 @@ export function StudioView({
             )}
 
             {compareMode === 'overlay' && (
-              <label className="block space-y-1">
-                <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
-                  <span>Прозрачность наложения</span>
-                  <span>{overlayAlpha}%</span>
+              <div className="space-y-3 p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider)]">
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-xs text-[var(--text-muted)] tabular-nums">
+                    <span>Прозрачность наложения</span>
+                    <span>{overlayAlpha}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={overlayAlpha}
+                    onChange={(e) => setOverlayAlpha(Number(e.target.value))}
+                    className="w-full accent-[#FF4D4D]"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="align-overlay-btn"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setAligningOverlay((v) => !v);
+                    }}
+                    aria-pressed={aligningOverlay}
+                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors ${
+                      aligningOverlay
+                        ? 'bg-[#FF4D4D] text-white'
+                        : 'bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)]'
+                    }`}
+                  >
+                    {aligningOverlay ? 'Готово: выравнивание' : 'Выровнять 2-й кадр'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8);
+                      setOverlayTransform({ ...DEFAULT_OVERLAY_TRANSFORM });
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl bg-[var(--bg)] border border-[var(--divider)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    Сброс
+                  </button>
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums ml-auto">
+                    {Math.round(overlayTransform.scale * 100)}%
+                  </span>
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={overlayAlpha}
-                  onChange={(e) => setOverlayAlpha(Number(e.target.value))}
-                  className="w-full accent-[#FF4D4D]"
-                />
-              </label>
+
+                {aligningOverlay && (
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                      <span>Масштаб 2-го кадра</span>
+                      <span>{Math.round(overlayTransform.scale * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={60}
+                      max={180}
+                      value={Math.round(overlayTransform.scale * 100)}
+                      onChange={(e) =>
+                        setOverlayTransform((prev) => ({
+                          ...prev,
+                          scale: Number(e.target.value) / 100,
+                        }))
+                      }
+                      className="w-full accent-[#FF4D4D]"
+                    />
+                  </label>
+                )}
+              </div>
             )}
 
             <button
@@ -1495,6 +1895,8 @@ export function StudioView({
           aria-label="Выбор листа для сравнения"
         >
           <div
+            {...comparePickerSwipe.handlers}
+            style={comparePickerSwipe.dragStyle}
             onClick={(e) => e.stopPropagation()}
             className="w-full sm:max-w-xl max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-4 sm:p-5 pb-[calc(var(--safe-bottom)+1.25rem)] sm:pb-5 space-y-4 sheet-enter"
           >

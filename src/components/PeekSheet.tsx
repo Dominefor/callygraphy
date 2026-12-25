@@ -1,14 +1,26 @@
-import { ArrowRight, X } from 'lucide-react';
+import { ArrowRight, Bookmark, X } from 'lucide-react';
 import { TRADITION_META } from '../data/catalog';
 import { STYLE_SPECIMEN_PATHS } from '../data/calligraphyStrokes';
 import type { AddEntryPrefill, MasterProfile, PeekTarget, StyleProfile, Tradition } from '../types/models';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { MasterDetailModal } from './MasterDetailModal';
+import { GlossaryTermText } from './GlossaryTermText';
+import { triggerHaptic } from '../utils/haptics';
+
+interface BookmarkState {
+  masters: string[];
+  works: string[];
+  styles: string[];
+}
 
 interface PeekSheetProps {
   target: PeekTarget | null;
   masters: MasterProfile[];
   styles: StyleProfile[];
+  readerFontSize?: 14 | 16 | 18;
+  onChangeReaderFontSize?: (size: 14 | 16 | 18) => void;
+  bookmarks?: BookmarkState;
+  onToggleBookmark?: (kind: 'masters' | 'works' | 'styles', id: string) => void;
   onClose: () => void;
   onViewMasterProgress: (masterId: string) => void;
   onOpenMasterInStudio: (masterId: string) => void;
@@ -27,6 +39,10 @@ export function PeekSheet({
   target,
   masters,
   styles,
+  readerFontSize = 16,
+  onChangeReaderFontSize,
+  bookmarks = { masters: [], works: [], styles: [] },
+  onToggleBookmark,
   onClose,
   onViewMasterProgress,
   onOpenMasterInStudio,
@@ -45,6 +61,16 @@ export function PeekSheet({
         master={master}
         allMasters={masters}
         styles={styles}
+        readerFontSize={readerFontSize}
+        onChangeReaderFontSize={onChangeReaderFontSize}
+        isMasterBookmarked={bookmarks.masters.includes(master.id)}
+        onToggleMasterBookmark={
+          onToggleBookmark ? () => onToggleBookmark('masters', master.id) : undefined
+        }
+        bookmarkedWorkIds={bookmarks.works}
+        onToggleWorkBookmark={
+          onToggleBookmark ? (workId) => onToggleBookmark('works', workId) : undefined
+        }
         onClose={onClose}
         onViewMasterProgress={onViewMasterProgress}
         onOpenMasterInStudio={onOpenMasterInStudio}
@@ -60,6 +86,22 @@ export function PeekSheet({
 
   const meta = TRADITION_META[style.tradition];
   const specimenPaths = STYLE_SPECIMEN_PATHS[style.svgPathKey] ?? [];
+  const isStyleBookmarked = bookmarks.styles.includes(style.id);
+  const proseClass =
+    readerFontSize === 14
+      ? 'text-[14px] leading-[1.65]'
+      : readerFontSize === 18
+      ? 'text-[18px] leading-[1.65]'
+      : 'text-[16px] leading-[1.65]';
+  const stepFontSize = (dir: -1 | 1) => {
+    const sizes: Array<14 | 16 | 18> = [14, 16, 18];
+    const idx = sizes.indexOf(readerFontSize);
+    const next = sizes[Math.max(0, Math.min(2, (idx === -1 ? 1 : idx) + dir))];
+    if (next !== readerFontSize) {
+      triggerHaptic(6);
+      onChangeReaderFontSize?.(next);
+    }
+  };
 
   return (
     <div
@@ -100,14 +142,60 @@ export function PeekSheet({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Закрыть карточку"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] flex items-center justify-center text-[var(--text)] shrink-0"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onChangeReaderFontSize && (
+              <div
+                className="inline-flex items-center rounded-xl bg-[var(--surface)] border border-[var(--divider)] p-0.5"
+                role="group"
+                aria-label="Размер текста"
+              >
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(-1)}
+                  disabled={readerFontSize === 14}
+                  aria-label="Уменьшить шрифт"
+                  className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35"
+                >
+                  A−
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepFontSize(1)}
+                  disabled={readerFontSize === 18}
+                  aria-label="Увеличить шрифт"
+                  className="w-8 h-8 rounded-lg text-[12px] font-bold text-[var(--text)] disabled:opacity-35"
+                >
+                  A+
+                </button>
+              </div>
+            )}
+            {onToggleBookmark && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8);
+                  onToggleBookmark('styles', style.id);
+                }}
+                aria-pressed={isStyleBookmarked}
+                aria-label={isStyleBookmarked ? 'Убрать стиль из закладок' : 'Добавить стиль в закладки'}
+                className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition-colors ${
+                  isStyleBookmarked
+                    ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+                    : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
+                }`}
+              >
+                <Bookmark size={17} fill={isStyleBookmarked ? 'currentColor' : 'none'} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть карточку"
+              className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center text-[var(--text)] shrink-0"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 space-y-4">
@@ -136,12 +224,16 @@ export function PeekSheet({
             )}
           </div>
 
-          <p className="text-sm text-[var(--text)] leading-relaxed">{style.summary}</p>
+          <p className={`${proseClass} text-[var(--text)]`}>
+            <GlossaryTermText text={style.summary} />
+          </p>
 
           {style.origin && (
             <div className="p-3.5 rounded-2xl bg-[var(--surface)] space-y-1">
               <div className="text-xs font-semibold text-[var(--text)]">Происхождение</div>
-              <p className="text-xs text-[var(--text-muted)] leading-relaxed">{style.origin}</p>
+              <p className={`${proseClass} text-[var(--text-muted)]`}>
+                <GlossaryTermText text={style.origin} />
+              </p>
             </div>
           )}
 
@@ -178,9 +270,11 @@ export function PeekSheet({
               <div className="text-xs font-semibold text-[#C82E2E] dark:text-[#FF8E8E]">
                 Частые ошибки
               </div>
-              <ul className="space-y-1 text-xs text-[var(--text)] leading-relaxed list-disc pl-4">
+              <ul className="space-y-1 text-xs text-[var(--text)] leading-[1.6] list-disc pl-4">
                 {style.commonMistakes.map((m, i) => (
-                  <li key={i}>{m}</li>
+                  <li key={i}>
+                    <GlossaryTermText text={m} />
+                  </li>
                 ))}
               </ul>
             </div>

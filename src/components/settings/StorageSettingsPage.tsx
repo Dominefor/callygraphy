@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   AlertTriangle,
@@ -18,11 +18,13 @@ import type { AppSettings, ImportLogEntry, PhotoQualityPreset } from '../../type
 import { formatBytes, formatDateRu, formatShortDateRu, pluralize } from '../../utils/analytics';
 import {
   clearImportLogs,
+  countLegacyBlobMediaRecords,
   type DetailedStorageBreakdown,
   exportBackupZip,
   formatImportLogsReport,
   getDetailedStorageBreakdown,
   importBackupZip,
+  migrateLegacyBlobMediaRecords,
   performSelectiveStorageCleanup,
   type SelectiveCleanupOptions,
   testIndexedDbMediaRoundtrip,
@@ -73,6 +75,42 @@ export function StorageSettingsPage({
   const [diagLines, setDiagLines] = useState<string[]>([]);
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagStatus, setDiagStatus] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [legacyBlobCount, setLegacyBlobCount] = useState<number>(0);
+  const [migratingBlobs, setMigratingBlobs] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void countLegacyBlobMediaRecords().then((n) => {
+      if (active) setLegacyBlobCount(n);
+    });
+    return () => {
+      active = false;
+    };
+  }, [breakdown?.totalMediaCount]);
+
+  const handleMigrateLegacyBlobs = async () => {
+    setMigratingBlobs(true);
+    setMessage(null);
+    try {
+      const res = await migrateLegacyBlobMediaRecords();
+      const remaining = await countLegacyBlobMediaRecords();
+      setLegacyBlobCount(remaining);
+      await onRefreshDiagnostics();
+      if (res.migrated === 0 && res.failed === 0) {
+        setMessage('Все фотографии уже хранятся в безопасном формате ArrayBuffer.');
+      } else {
+        setMessage(
+          `Конвертация завершена: переведено ${res.migrated} из ${res.total} записей` +
+            (res.failed > 0 ? ` (ошибок: ${res.failed})` : '') +
+            '.'
+        );
+      }
+    } catch (err) {
+      setMessage(`Ошибка конвертации: ${formatDetailedError(err)}`);
+    } finally {
+      setMigratingBlobs(false);
+    }
+  };
 
   const runtimeEnvLabel = useMemo(() => {
     if (Capacitor.isNativePlatform()) return 'Android APK';
@@ -438,6 +476,31 @@ export function StorageSettingsPage({
           >
             <Trash2 size={14} />
             Очистить хранилище…
+          </button>
+        </div>
+
+        <div className="p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="min-w-0">
+            <div className="font-semibold text-[var(--text)]">
+              Формат хранения фото (iOS Safari Safe)
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+              {legacyBlobCount > 0
+                ? `Найдено старых Blob-записей: ${legacyBlobCount}. Рекомендуем конвертировать в ArrayBuffer.`
+                : 'Все фотографии хранятся в надёжном формате ArrayBuffer.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={migratingBlobs}
+            onClick={() => void handleMigrateLegacyBlobs()}
+            className={`shrink-0 min-h-[38px] px-3 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 ${
+              legacyBlobCount > 0
+                ? 'bg-[#F5BC2D] text-[#070102]'
+                : 'bg-[var(--surface)] border border-[var(--divider-strong)] text-[var(--text)]'
+            }`}
+          >
+            {migratingBlobs ? 'Конвертирую…' : 'Конвертировать старые Blob в безопасный формат'}
           </button>
         </div>
 

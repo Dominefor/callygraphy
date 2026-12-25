@@ -6,8 +6,10 @@ import {
   buildImageCssFilter,
   type MediaVariant,
 } from '../services/mediaUrlCache';
+import type { PhotoEditState } from '../types/models';
 import { getMedia } from '../utils/db';
 import { canvasToJpegBlob, releaseCanvas, renderEditedCanvas } from '../utils/image';
+import { mediaFieldToBlob } from '../utils/mediaStorage';
 import { UmeFlowerMark } from './brand/UmeFlowerMark';
 
 export interface MediaImageProps {
@@ -15,6 +17,7 @@ export interface MediaImageProps {
   alt: string;
   variant?: MediaVariant;
   overrideCleanInk?: boolean;
+  overrideEditState?: Partial<PhotoEditState>;
   className?: string;
   refreshKey?: number;
   compactError?: boolean;
@@ -34,6 +37,7 @@ export function MediaImage({
   alt,
   variant = 'thumb',
   overrideCleanInk,
+  overrideEditState,
   className = '',
   refreshKey = 0,
   compactError,
@@ -79,8 +83,12 @@ export function MediaImage({
     getMedia(mediaId)
       .then(async (rec) => {
         if (!rec || cancelled) return;
-        const blob = variant === 'full' ? rec.fullBlob : rec.thumbBlob;
-        if (!(blob instanceof Blob) || blob.size <= 0) return;
+        const raw =
+          variant === 'full'
+            ? rec.fullBuffer ?? rec.fullBlob
+            : rec.thumbBuffer ?? rec.thumbBlob;
+        const blob = mediaFieldToBlob(raw, rec.meta.mimeType || 'image/jpeg');
+        if (!blob || blob.size <= 0) return;
         const canvas = await renderEditedCanvas(blob, rec.meta.editState, {
           maxSide: variant === 'full' ? 1600 : 720,
           geometryBaked: false,
@@ -113,7 +121,11 @@ export function MediaImage({
   }, [needsLegacyGeom, mediaId, variant, rev, refreshKey]);
 
   const activeSrc = legacyGeomUrl ?? recoveryUrl ?? urlState.url;
-  const filterCss = buildImageCssFilter(urlState.meta?.editState, overrideCleanInk);
+  const effectiveEditState: Partial<PhotoEditState> | undefined =
+    urlState.meta?.editState || overrideEditState
+      ? { ...(urlState.meta?.editState ?? {}), ...(overrideEditState ?? {}) }
+      : undefined;
+  const filterCss = buildImageCssFilter(effectiveEditState, overrideCleanInk);
   const hasReadError = Boolean(
     mediaId && !recovering && (decodeFailed || (urlState.status === 'error' && !recoveryUrl))
   );

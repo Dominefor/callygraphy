@@ -1,4 +1,4 @@
-import type { JournalEntry, Tradition } from '../types/models';
+import type { JournalEntry, PhotoEditState, Tradition } from '../types/models';
 
 export type StudioPeriodPreset =
   | 'thisMonth'
@@ -60,7 +60,7 @@ export interface StudioFrameCandidate {
   mediaId: string;
   date: string;
   createdAt: number;
-  tradition: Tradition;
+  tradition: Tradition | null;
   masterIds: string[];
   styleId: string;
   monument: string;
@@ -71,6 +71,7 @@ export interface StudioFrameCandidate {
   sheetCount: number;
   isCover: boolean;
   caption?: string;
+  editState?: Partial<PhotoEditState>;
 }
 
 function pad2(n: number): string {
@@ -156,6 +157,7 @@ export function buildFrameCandidates(
         sheetCount: entry.photos.length,
         isCover: true,
         caption: cover.caption,
+        editState: cover.editState,
       });
     } else {
       entry.photos.forEach((photo, idx) => {
@@ -177,6 +179,7 @@ export function buildFrameCandidates(
           sheetCount: entry.photos.length,
           isCover: photo.id === cover?.id,
           caption: photo.caption,
+          editState: photo.editState,
         });
       });
     }

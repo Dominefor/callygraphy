@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, Compass, Package, Play, Plus, Search, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Bookmark, Compass, Package, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import {
   COPYING_PATH_STEPS,
   GLOSSARY_TERMS,
@@ -26,11 +26,23 @@ import { StrokeOrderPlayer } from './StrokeOrderPlayer';
 import { StrokePacksManager } from './StrokePacksManager';
 import { MasterComparator } from './MasterComparator';
 import { StrokeAtlasBasics } from './StrokeAtlasBasics';
+import { ATLAS_METAPHORS } from '../data/strokeAtlas';
+import { searchReferenceAll } from '../utils/referenceLinks';
+import { GlossaryTermText } from './GlossaryTermText';
+import { triggerHaptic } from '../utils/haptics';
+
+interface BookmarkState {
+  masters: string[];
+  works: string[];
+  styles: string[];
+}
 
 interface ReferenceViewProps {
   masters: MasterProfile[];
   styles: StyleProfile[];
   traditionFilter: Tradition | 'all';
+  bookmarks?: BookmarkState;
+  onToggleBookmark?: (kind: 'masters' | 'works' | 'styles', id: string) => void;
   onChangeTradition: (t: Tradition | 'all') => void;
   onPeek: (target: PeekTarget) => void;
   onViewMasterProgress: (masterId: string) => void;
@@ -63,6 +75,8 @@ export function ReferenceView({
   masters,
   styles,
   traditionFilter,
+  bookmarks = { masters: [], works: [], styles: [] },
+  onToggleBookmark,
   onChangeTradition,
   onPeek,
   onViewMasterProgress,
@@ -71,6 +85,8 @@ export function ReferenceView({
   onOpenOfflinePacks,
 }: ReferenceViewProps) {
   const [section, setSection] = useState<'masters' | 'styles' | 'basics' | 'strokes'>('masters');
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [onlyBookmarks, setOnlyBookmarks] = useState(false);
   const [showAddMaster, setShowAddMaster] = useState(false);
   const [mName, setMName] = useState('');
   const [mNative, setMNative] = useState('');
@@ -136,12 +152,30 @@ export function ReferenceView({
       )
     : GLOSSARY_TERMS;
 
-  const filteredMasters = masters.filter(
-    (m) => traditionFilter === 'all' || m.tradition === traditionFilter
+  const unifiedSearch = useMemo(
+    () =>
+      searchReferenceAll(globalQuery, {
+        masters,
+        styles,
+        glossary: GLOSSARY_TERMS,
+        metaphors: ATLAS_METAPHORS,
+      }),
+    [globalQuery, masters, styles]
   );
-  const filteredStyles = styles.filter(
-    (s) => traditionFilter === 'all' || s.tradition === traditionFilter
-  );
+
+  const totalBookmarks =
+    bookmarks.masters.length + bookmarks.styles.length + bookmarks.works.length;
+
+  const filteredMasters = masters.filter((m) => {
+    if (traditionFilter !== 'all' && m.tradition !== traditionFilter) return false;
+    if (onlyBookmarks && !bookmarks.masters.includes(m.id)) return false;
+    return true;
+  });
+  const filteredStyles = styles.filter((s) => {
+    if (traditionFilter !== 'all' && s.tradition !== traditionFilter) return false;
+    if (onlyBookmarks && !bookmarks.styles.includes(s.id)) return false;
+    return true;
+  });
 
   const handlePlayStroke = () => {
     setAnimSeq((n) => n + 1);
@@ -187,7 +221,220 @@ export function ReferenceView({
   };
 
   return (
-    <div className="space-y-5 pb-4 sm:pb-6">
+    <div className="space-y-4 sm:space-y-5 pb-4 sm:pb-6">
+      {/* Единый живой поиск по всему Справочнику + Закладки */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search
+            size={16}
+            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none"
+          />
+          <input
+            type="text"
+            inputMode="search"
+            value={globalQuery}
+            onChange={(e) => setGlobalQuery(e.target.value)}
+            placeholder="Поиск: мастер, стиль, «вайто», «облако», 永..."
+            aria-label="Поиск по всему Справочнику"
+            data-testid="reference-search-input"
+            className="w-full min-h-[42px] pl-10 pr-9 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] text-sm text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#FF4D4D]"
+          />
+          {globalQuery && (
+            <button
+              type="button"
+              onClick={() => setGlobalQuery('')}
+              aria-label="Очистить поиск"
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-black/5"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid="reference-bookmarks-toggle"
+          onClick={() => {
+            triggerHaptic(8);
+            setOnlyBookmarks((v) => !v);
+          }}
+          aria-pressed={onlyBookmarks}
+          className={`shrink-0 min-h-[42px] px-3 rounded-2xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+            onlyBookmarks
+              ? 'bg-[#FF4D4D] border-[#FF4D4D] text-white'
+              : 'bg-[var(--surface)] border-[var(--divider)] text-[var(--text)]'
+          }`}
+        >
+          <Bookmark size={14} fill={onlyBookmarks ? 'currentColor' : 'none'} />
+          <span className="hidden sm:inline">Закладки</span>
+          {totalBookmarks > 0 && (
+            <span className="tabular-nums opacity-85">{totalBookmarks}</span>
+          )}
+        </button>
+      </div>
+
+      {/* Результаты единого живого поиска */}
+      {globalQuery.trim().length > 0 && (
+        <section
+          className="rounded-3xl bg-[var(--surface)] border border-[var(--divider)] p-4 space-y-4 shadow-sm"
+          data-testid="reference-search-results"
+        >
+          {unifiedSearch.total === 0 ? (
+            <p className="text-sm text-[var(--text-muted)] text-center py-3">
+              Ничего не найдено по запросу «{globalQuery.trim()}». Попробуйте имя мастера, термин («чжунфэн», «вайто»), образ («хвост ласточки») или иероглиф («永», «蘭»).
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {unifiedSearch.chars.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Иероглифы
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {unifiedSearch.chars.map((item, idx) => (
+                      <button
+                        key={`${item.char}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setStrokeChar(item.char);
+                          setSection('strokes');
+                          setGlobalQuery('');
+                        }}
+                        className="inline-flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] text-left"
+                      >
+                        <span className="text-2xl font-serif leading-none">{item.char}</span>
+                        <span className="text-xs text-[var(--text-muted)] max-w-[180px] truncate">
+                          {item.source}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {unifiedSearch.masters.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Мастера ({unifiedSearch.masters.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {unifiedSearch.masters.slice(0, 6).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => onPeek({ type: 'master', id: m.id })}
+                        className="p-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] flex items-center gap-2.5 text-left"
+                      >
+                        <TraditionFlowerBadge tradition={m.tradition} size={22} />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{m.name}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {m.nativeName} · {m.era}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {unifiedSearch.styles.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Стили и почерки ({unifiedSearch.styles.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {unifiedSearch.styles.slice(0, 6).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onPeek({ type: 'style', id: s.id })}
+                        className="p-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] flex items-center justify-between gap-2 text-left"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{s.name}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            {s.era}
+                          </div>
+                        </div>
+                        <span className="text-xl font-serif shrink-0">{s.sampleChar}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {unifiedSearch.works.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Памятники ({unifiedSearch.works.length})
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {unifiedSearch.works.slice(0, 6).map(({ master, work }) => (
+                      <button
+                        key={work.id}
+                        type="button"
+                        onClick={() => onPeek({ type: 'master', id: master.id })}
+                        className="p-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] hover:border-[#FF4D4D] text-left"
+                      >
+                        <div className="text-sm font-semibold truncate">{work.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {master.name} · {work.nativeTitle}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {unifiedSearch.glossary.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Термины ({unifiedSearch.glossary.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {unifiedSearch.glossary.slice(0, 5).map((g) => (
+                      <div
+                        key={g.term}
+                        className="p-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]"
+                      >
+                        <div className="text-xs font-semibold text-[#FF4D4D]">{g.term}</div>
+                        <p className="text-xs text-[var(--text)] leading-relaxed mt-0.5">{g.def}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {unifiedSearch.metaphors.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                    Образы и метафоры ({unifiedSearch.metaphors.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {unifiedSearch.metaphors.slice(0, 5).map((met) => (
+                      <div
+                        key={met.original}
+                        className="p-2.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]"
+                      >
+                        <div className="text-xs font-semibold text-[var(--text)]">
+                          {met.translation}{' '}
+                          <span className="font-serif text-[var(--text-muted)] font-normal">
+                            {met.original}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--text-muted)] leading-relaxed mt-0.5">
+                          {met.desc}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* 4 кнопки традиций — строго в одну строку без обрезки даже на 360px */}
       <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Фильтр по традиции">
         <button
@@ -295,7 +542,7 @@ export function ReferenceView({
                     </button>
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center justify-between gap-1.5">
                         <span
                           className="inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full text-[10px] font-semibold leading-tight"
                           style={{ backgroundColor: meta.color, color: '#070102' }}
@@ -303,6 +550,31 @@ export function ReferenceView({
                           <TraditionFlowerBadge tradition={m.tradition} size={13} />
                           {meta.label}
                         </span>
+                        {onToggleBookmark && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(8);
+                              onToggleBookmark('masters', m.id);
+                            }}
+                            aria-pressed={bookmarks.masters.includes(m.id)}
+                            aria-label={
+                              bookmarks.masters.includes(m.id)
+                                ? `Убрать ${m.name} из закладок`
+                                : `Добавить ${m.name} в закладки`
+                            }
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              bookmarks.masters.includes(m.id)
+                                ? 'bg-[#FF4D4D] text-white'
+                                : 'bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            <Bookmark
+                              size={13}
+                              fill={bookmarks.masters.includes(m.id) ? 'currentColor' : 'none'}
+                            />
+                          </button>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -427,14 +699,22 @@ export function ReferenceView({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredStyles.map((s) => {
               const meta = TRADITION_META[s.tradition];
+              const isSaved = bookmarks.styles.includes(s.id);
               return (
-                <button
+                <div
                   key={s.id}
-                  type="button"
                   onClick={() => onPeek({ type: 'style', id: s.id })}
-                  className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] text-left flex flex-col justify-between gap-3.5 hover:border-[var(--divider-strong)] transition-colors"
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onPeek({ type: 'style', id: s.id });
+                    }
+                  }}
+                  className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] text-left flex flex-col justify-between gap-3.5 hover:border-[var(--divider-strong)] transition-colors cursor-pointer"
                 >
-                  <div className="w-full flex items-center justify-between gap-3">
+                  <div className="w-full flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <TraditionFlowerBadge tradition={s.tradition} size={34} />
                       <div className="min-w-0">
@@ -454,20 +734,43 @@ export function ReferenceView({
                         </div>
                       </div>
                     </div>
-                    <span className="text-3xl font-medium shrink-0 leading-none" lang={s.lang}>
-                      {s.nativeName.slice(0, 1)}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-3xl font-medium shrink-0 leading-none" lang={s.lang}>
+                        {s.nativeName.slice(0, 1)}
+                      </span>
+                      {onToggleBookmark && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerHaptic(8);
+                            onToggleBookmark('styles', s.id);
+                          }}
+                          aria-pressed={isSaved}
+                          aria-label={isSaved ? `Убрать ${s.name} из закладок` : `Добавить ${s.name} в закладки`}
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
+                            isSaved
+                              ? 'bg-[#FF4D4D] text-white'
+                              : 'bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          <Bookmark size={13} fill={isSaved ? 'currentColor' : 'none'} />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="w-full flex items-center justify-between gap-3 p-3 rounded-2xl bg-[var(--bg)] border border-[var(--divider)]">
                     <span className="text-xs text-[var(--text-muted)] leading-snug flex-1">
-                      {s.strokeCharacter}
+                      <GlossaryTermText text={s.strokeCharacter} />
                     </span>
                     <StyleSpecimen kind={s.svgPathKey} />
                   </div>
 
-                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">{s.summary}</p>
-                </button>
+                  <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                    <GlossaryTermText text={s.summary} />
+                  </p>
+                </div>
               );
             })}
           </div>

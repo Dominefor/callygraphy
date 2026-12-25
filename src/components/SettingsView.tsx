@@ -28,6 +28,8 @@ import { SealSettingsPage } from './settings/SealSettingsPage';
 import { SettingsHub } from './settings/SettingsHub';
 import { StorageSettingsPage } from './settings/StorageSettingsPage';
 import { UpdatesSettingsPage } from './settings/UpdatesSettingsPage';
+import { useBackStackEntry } from '../hooks/useBackStack';
+import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -84,9 +86,19 @@ export function SettingsView({
     });
   };
 
+  const closeSubpage = useCallback(() => {
+    onChangeSubpage(null);
+  }, [onChangeSubpage]);
+
+  useBackStackEntry(subpage !== null, closeSubpage);
+  const swipeBack = useEdgeSwipeBack({
+    enabled: subpage !== null,
+    onBack: closeSubpage,
+  });
+
   if (subpage !== null) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4" {...swipeBack.handlers} style={swipeBack.dragStyle}>
         <div className="sticky top-14 lg:top-16 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 py-2 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] flex items-center gap-2">
           <button
             type="button"
