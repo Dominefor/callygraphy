@@ -231,7 +231,7 @@ export function CustomMasterFormModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/55 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

@@ -1180,7 +1180,7 @@ export function StudioView({
       : undefined;
 
   return (
-    <div className="space-y-5 pb-[calc(7rem+var(--safe-bottom))] lg:pb-12">
+    <div className="space-y-5 pb-page-safe lg:pb-12">
       {/* Sub-tabs + Exhibition */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
@@ -1246,7 +1246,7 @@ export function StudioView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
           {/* Закреплённый живой предпросмотр коллажа */}
           <div
-            className="lg:col-span-6 sticky top-[calc(3.5rem+var(--safe-top))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
+            className="lg:col-span-6 sticky top-[calc(3.5rem+var(--sat))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
             data-testid="studio-sticky-preview"
           >
             <div className="p-2.5 sm:p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center gap-2">
@@ -1476,7 +1476,7 @@ export function StudioView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
             {/* Закреплённый живой предпросмотр анимации */}
             <div
-              className="lg:col-span-6 sticky top-[calc(3.5rem+var(--safe-top))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
+              className="lg:col-span-6 sticky top-[calc(3.5rem+var(--sat))] lg:top-20 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 py-2 lg:py-0 bg-[var(--bg)] border-b border-[var(--divider)] lg:border-b-0 space-y-2"
               data-testid="studio-sticky-preview"
             >
               <div className="p-2.5 sm:p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center gap-2">
@@ -2216,7 +2216,7 @@ export function StudioView({
       {/* Модальная 3-колоночная фотогалерея выбора левого / правого листа (+ вкладка Образцы) */}
       {comparePickerSide && (
         <div
-          className="fixed inset-0 z-[70] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[70] bg-black/55 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
           onClick={() => setComparePickerSide(null)}
           role="dialog"
           aria-modal="true"

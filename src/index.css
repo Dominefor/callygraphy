@@ -35,8 +35,16 @@
   --dir-accent-text: #C82E2E;
   --dir-on-accent: #FFFFFF;
 
-  --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
-  --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --sat: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --sab: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --sal: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
+  --sar: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
+
+  /* Backwards-compatible aliases pointing to the exact same max() tokens */
+  --safe-top: var(--sat);
+  --safe-bottom: var(--sab);
+  --safe-left: var(--sal);
+  --safe-right: var(--sar);
 }
 
 .dark {
@@ -165,15 +173,27 @@
 }
 
 .pt-safe {
-  padding-top: var(--safe-top);
+  padding-top: var(--sat);
+}
+
+.px-nav-safe {
+  padding-inline: max(12px, var(--sal)) max(12px, var(--sar));
 }
 
 .pb-nav-safe {
-  padding-bottom: calc(var(--safe-bottom) + 0.5rem);
+  padding-bottom: calc(var(--sab) + 8px);
+}
+
+.pb-page-safe {
+  padding-bottom: calc(88px + var(--sab));
 }
 
 .pb-content-safe {
-  padding-bottom: calc(var(--safe-bottom) + 7rem);
+  padding-bottom: calc(88px + var(--sab));
+}
+
+.bottom-above-nav {
+  bottom: calc(76px + var(--sab));
 }
 
 .tabular-nums {

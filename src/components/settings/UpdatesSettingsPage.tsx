@@ -285,7 +285,7 @@ export function UpdatesSettingsPage({
   );
 
   return (
-    <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
+    <div className="space-y-4 max-w-2xl pb-page-safe lg:pb-10">
       {!isNative && (
         <section className="p-4 sm:p-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-3">
           <div>

@@ -903,7 +903,7 @@ export function FramePickerGrid({
       {/* Полноэкранная шторка h-[92dvh] с ЕДИНСТВЕННЫМ скролл-контейнером и непрозрачным футером */}
       {pickerSheetOpen && (
         <div
-          className="fixed inset-0 z-[70] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[70] bg-black/55 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
           onClick={() => setPickerSheetOpen(false)}
           role="dialog"
           aria-modal="true"

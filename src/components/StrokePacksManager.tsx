@@ -543,7 +543,7 @@ export function StrokePacksManager({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade"
+      className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4 animate-fade"
       onClick={() => {
         if (!activePackId) onClose?.();
       }}
@@ -553,7 +553,7 @@ export function StrokePacksManager({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain bg-[var(--surface)] rounded-t-3xl sm:rounded-3xl p-5 pb-10 sm:pb-6 space-y-4 sheet-enter"
+        className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain bg-[var(--surface)] rounded-t-3xl sm:rounded-3xl p-5 pb-nav-safe sm:pb-6 space-y-4 sheet-enter"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">

@@ -808,14 +808,14 @@ export function AddEntrySheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 pt-safe sm:p-4"
       onClick={resetAndClose}
       role="dialog"
       aria-modal="true"
       aria-label="Добавить занятие"
     >
       <div
-        className="w-full sm:max-w-xl max-h-[90vh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-nav-safe sheet-enter"
+        className="w-full sm:max-w-xl max-h-[90dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-nav-safe sheet-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 bg-[var(--surface-2)] rounded-full mx-auto mb-4 sm:hidden" />

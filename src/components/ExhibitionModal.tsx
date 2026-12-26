@@ -139,7 +139,7 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
       <header
         data-swipe-back-header="true"
         onClick={(e) => e.stopPropagation()}
-        className={`shrink-0 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-3 flex items-center justify-between gap-3 transition-opacity duration-300 ${
+        className={`shrink-0 px-4 pt-[calc(var(--sat)+0.75rem)] pb-3 flex items-center justify-between gap-3 transition-opacity duration-300 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -192,7 +192,7 @@ export function ExhibitionModal({ entries, masters, onClose }: ExhibitionModalPr
       {/* Bottom calm controls */}
       <footer
         onClick={(e) => e.stopPropagation()}
-        className={`shrink-0 px-4 pt-2 pb-[calc(var(--safe-bottom)+1rem)] flex items-center justify-center gap-2.5 transition-opacity duration-300 ${
+        className={`shrink-0 px-4 pt-2 pb-nav-safe flex items-center justify-center gap-2.5 transition-opacity duration-300 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >

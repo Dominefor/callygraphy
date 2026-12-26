@@ -68,7 +68,7 @@ export function LibrarySettingsPage({
   };
 
   return (
-    <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
+    <div className="space-y-4 max-w-2xl pb-page-safe lg:pb-10">
       {/* 2-segment switcher: strictly Памятники and Материалы */}
       <div
         className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[var(--surface)] border border-[var(--divider)]"

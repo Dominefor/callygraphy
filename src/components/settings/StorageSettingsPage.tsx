@@ -78,6 +78,36 @@ export function StorageSettingsPage({
   const [legacyBlobCount, setLegacyBlobCount] = useState<number>(0);
   const [migratingBlobs, setMigratingBlobs] = useState(false);
 
+  const [safeInsets, setSafeInsets] = useState<{ top: number; bottom: number }>({
+    top: 0,
+    bottom: 0,
+  });
+
+  useEffect(() => {
+    const measureSafeArea = () => {
+      if (typeof document === 'undefined') return;
+      const probe = document.createElement('div');
+      probe.style.position = 'fixed';
+      probe.style.visibility = 'hidden';
+      probe.style.pointerEvents = 'none';
+      probe.style.paddingTop = 'var(--sat)';
+      probe.style.paddingBottom = 'var(--sab)';
+      document.body.appendChild(probe);
+      const cs = window.getComputedStyle(probe);
+      const top = Math.round(parseFloat(cs.paddingTop) || 0);
+      const bottom = Math.round(parseFloat(cs.paddingBottom) || 0);
+      document.body.removeChild(probe);
+      setSafeInsets({ top, bottom });
+    };
+    measureSafeArea();
+    window.addEventListener('resize', measureSafeArea);
+    window.addEventListener('orientationchange', measureSafeArea);
+    return () => {
+      window.removeEventListener('resize', measureSafeArea);
+      window.removeEventListener('orientationchange', measureSafeArea);
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     void countLegacyBlobMediaRecords().then((n) => {
@@ -335,7 +365,7 @@ export function StorageSettingsPage({
   };
 
   return (
-    <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
+    <div className="space-y-4 max-w-2xl pb-page-safe lg:pb-10">
       <input
         id="yume-zip-import-input"
         type="file"
@@ -593,6 +623,12 @@ export function StorageSettingsPage({
             <p className="text-xs text-[var(--text-muted)] mt-0.5 leading-snug">
               Среда: <strong className="text-[var(--text)]">{runtimeEnvLabel}</strong> · прямой тест системного выбора, чтения байтов, сжатия и IndexedDB без всплывающих меню
             </p>
+            <p
+              className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums"
+              data-testid="safe-area-diagnostics"
+            >
+              Безопасные отступы (safe area): верх {safeInsets.top} px · низ {safeInsets.bottom} px
+            </p>
           </div>
           <button
             type="button"
@@ -735,7 +771,7 @@ export function StorageSettingsPage({
       {/* Модальное окно выборочной очистки хранилища */}
       {cleanupOpen && breakdown && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
           onClick={() => {
             if (!cleaning) setCleanupOpen(false);
           }}
@@ -745,7 +781,7 @@ export function StorageSettingsPage({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-[calc(var(--safe-bottom)+1.25rem)] sm:pb-5 space-y-4 sheet-enter"
+            className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-5 pb-nav-safe sm:pb-5 space-y-4 sheet-enter"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

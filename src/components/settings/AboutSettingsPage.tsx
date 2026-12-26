@@ -3,7 +3,7 @@ import { YumeLogo } from '../brand/YumeLogo';
 
 export function AboutSettingsPage() {
   return (
-    <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
+    <div className="space-y-4 max-w-2xl pb-page-safe lg:pb-10">
       <section className="p-5 sm:p-6 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] space-y-4">
         <div className="flex items-center gap-5">
           <YumeLogo size={68} />

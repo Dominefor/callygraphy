@@ -37,7 +37,7 @@ function GlossaryMiniCard({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-4 bg-black/35 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-4 pb-nav-safe sm:pb-4 bg-black/35 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

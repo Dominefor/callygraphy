@@ -358,7 +358,7 @@ export function ImageViewerModal({
     >
       {/* Шапка просмотрщика */}
       <div
-        className="flex items-center justify-between gap-3 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-3 border-b border-white/15 shrink-0"
+        className="flex items-center justify-between gap-3 px-4 pt-[calc(var(--sat)+0.75rem)] pb-3 border-b border-white/15 shrink-0"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="min-w-0">
@@ -419,7 +419,7 @@ export function ImageViewerModal({
 
       {/* Нижняя панель зума */}
       <div
-        className="px-4 pt-3 pb-[calc(var(--safe-bottom)+1rem)] border-t border-white/15 bg-black/82 space-y-2.5 shrink-0"
+        className="px-4 pt-3 pb-nav-safe border-t border-white/15 bg-black/82 space-y-2.5 shrink-0"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">

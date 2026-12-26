@@ -4,12 +4,14 @@ const config = {
   webDir: 'dist',
   android: {
     allowMixedContent: false,
+    backgroundColor: '#FFFFFF',
   },
   plugins: {
     SystemBars: {
       insetsHandling: 'native' as const,
       style: 'LIGHT' as const,
       hidden: false,
+      initialViewportFitValueHint: 'cover' as const,
     },
   },
 };

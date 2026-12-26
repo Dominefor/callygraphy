@@ -37,7 +37,7 @@ export function PacksSettingsPage({
   };
 
   return (
-    <div className="space-y-4 max-w-2xl pb-28 lg:pb-10">
+    <div className="space-y-4 max-w-2xl pb-page-safe lg:pb-10">
       {statusMsg && (
         <div className="p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider-strong)] text-xs font-medium">
           {statusMsg}

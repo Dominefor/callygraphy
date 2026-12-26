@@ -190,7 +190,7 @@ export function MasterDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 pt-safe sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -299,7 +299,7 @@ export function MasterDetailModal({
         </div>
 
         {/* Прокручиваемое тело вкладки */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 pb-28 sm:pb-6 space-y-4 thin-scroll">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 pb-page-safe sm:pb-6 space-y-4 thin-scroll">
           {onChangeReaderFontSize && (
             <div className="flex items-center justify-end">
               <div

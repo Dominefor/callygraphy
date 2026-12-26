@@ -236,7 +236,7 @@ export function KindNotePostcardModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -354,7 +354,7 @@ export function KindNotePostcardModal({
           )}
         </div>
 
-        <footer className="px-4 pt-2 pb-[calc(var(--safe-bottom)+1rem)] border-t border-[var(--divider)] shrink-0">
+        <footer className="px-4 pt-2 pb-nav-safe border-t border-[var(--divider)] shrink-0">
           <button
             type="button"
             disabled={exporting}

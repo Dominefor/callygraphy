@@ -315,7 +315,7 @@ export function QuickLessonNoteSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[58] bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[58] bg-black/50 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
       onClick={() => void handleRequestClose()}
       role="dialog"
       aria-modal="true"

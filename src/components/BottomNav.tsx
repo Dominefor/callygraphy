@@ -42,10 +42,10 @@ export function BottomNav({ activeTab, onSelectTab, onOpenAdd }: BottomNavProps)
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-[var(--bg)]/95 backdrop-blur-md border-t border-[var(--divider)] pb-nav-safe"
+      className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-[var(--bg)]/95 backdrop-blur-md border-t border-[var(--divider)] pb-nav-safe px-nav-safe"
       aria-label="Основная навигация"
     >
-      <div className="grid grid-cols-5 items-center gap-1 px-2.5 pt-1.5 max-w-xl mx-auto">
+      <div className="grid grid-cols-5 items-center gap-1 pt-1.5 max-w-xl mx-auto">
         {renderTab(NAV_ITEMS[0])}
         {renderTab(NAV_ITEMS[1])}
 

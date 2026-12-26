@@ -116,7 +116,7 @@ export function SettingsView({
       <div ref={panelRef} className="space-y-4">
         <div
           data-swipe-back-header="true"
-          className="sticky top-14 lg:top-16 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 py-2 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] flex items-center gap-2"
+          className="sticky top-[calc(3.5rem+var(--sat))] lg:top-16 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 py-2 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--divider)] flex items-center gap-2"
         >
           <button
             type="button"

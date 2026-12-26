@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import { ArrowLeftRight, Heart, Image as ImageIcon, Plus, X } from 'lucide-react';
 import { INITIAL_STYLES, TRADITION_META } from './data/catalog';
 import type {
@@ -223,6 +224,16 @@ export default function App() {
       const metaTheme = document.querySelector('meta[name="theme-color"]');
       if (metaTheme) {
         metaTheme.setAttribute('content', isDark ? '#110E0F' : '#FFFFFF');
+      }
+
+      if (Capacitor.isNativePlatform()) {
+        try {
+          void SystemBars.setStyle({
+            style: isDark ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+          }).catch(() => {});
+        } catch {
+          // Ignore on web or older WebViews without SystemBars bridge
+        }
       }
     };
     apply();
@@ -878,7 +889,7 @@ export default function App() {
 
       {/* Main Workspace */}
       <main
-        className={`flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pb-content-safe lg:pb-12 ${
+        className={`flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pb-page-safe lg:pb-12 ${
           activeTab === 'journal' ? 'pt-3 sm:pt-5' : 'pt-5'
         }`}
       >
@@ -1016,7 +1027,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-[calc(4.6rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-40 p-2.5 rounded-2xl bg-[var(--bg)]/95 backdrop-blur-md border border-[#FF4D4D]/60 shadow-lg flex items-center gap-2.5 animate-fade"
+          className="fixed bottom-above-nav lg:bottom-6 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-40 p-2.5 rounded-2xl bg-[var(--bg)]/95 backdrop-blur-md border border-[#FF4D4D]/60 shadow-lg flex items-center gap-2.5 animate-fade"
         >
           <div className="relative w-9 h-11 rounded-lg overflow-hidden bg-[var(--surface)] shrink-0">
             <MediaImage
@@ -1055,7 +1066,7 @@ export default function App() {
           role="status"
           aria-live="polite"
           data-testid="undo-delete-toast"
-          className="fixed bottom-[calc(4.9rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[62] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
+          className="fixed bottom-above-nav lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[62] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
         >
           <span className="text-xs sm:text-sm font-medium tabular-nums">
             {formatUndoDeleteMessage(undoDeleteCount)}
@@ -1076,7 +1087,7 @@ export default function App() {
           role="status"
           aria-live="polite"
           data-testid="undo-note-delete-toast"
-          className="fixed bottom-[calc(4.9rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[63] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
+          className="fixed bottom-above-nav lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[63] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
         >
           <span className="text-xs sm:text-sm font-medium">
             Заметка удалена
@@ -1215,7 +1226,7 @@ export default function App() {
           role="status"
           aria-live="polite"
           data-testid="kind-note-toast"
-          className="fixed bottom-[calc(5.2rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[65] p-3.5 rounded-2xl bg-[#FCF8F1] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.14] shadow-xl flex items-start gap-2.5 animate-fade"
+          className="fixed bottom-above-nav lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[65] p-3.5 rounded-2xl bg-[#FCF8F1] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.14] shadow-xl flex items-start gap-2.5 animate-fade"
         >
           <p className="flex-1 text-xs sm:text-[13px] leading-relaxed text-[#1D1816] dark:text-[#F4EFEF]">
             «{activeNoteToast.text}»

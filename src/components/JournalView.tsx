@@ -2129,7 +2129,7 @@ export function JournalView({
       {/* Bottom Sheet: Фильтры */}
       {filterSheetOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
           onClick={() => setFilterSheetOpen(false)}
           role="dialog"
           aria-modal="true"
@@ -2363,7 +2363,7 @@ export function JournalView({
       {/* Bottom Sheet: Памятные оттиски */}
       {sealsSheetOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 pt-safe sm:p-4"
           onClick={() => setSealsSheetOpen(false)}
           role="dialog"
           aria-modal="true"

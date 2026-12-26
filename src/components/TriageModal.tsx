@@ -182,7 +182,7 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
       {/* Top Bar */}
       <header
         data-swipe-back-header="true"
-        className="shrink-0 px-4 pt-[calc(var(--safe-top)+0.75rem)] pb-3 border-b border-[var(--divider)] flex items-center justify-between gap-3"
+        className="shrink-0 px-4 pt-[calc(var(--sat)+0.75rem)] pb-3 border-b border-[var(--divider)] flex items-center justify-between gap-3"
       >
         <div className="min-w-0">
           <div className="text-base font-semibold tabular-nums">Осталось: {remaining}</div>
@@ -219,7 +219,7 @@ export function TriageModal({ entries, masters, onClose, onEntryUpdated }: Triag
       </div>
 
       {/* Bottom 3-row Quick Controls */}
-      <div className="shrink-0 px-4 pt-3 pb-[calc(var(--safe-bottom)+1rem)] border-t border-[var(--divider)] bg-[var(--bg)] space-y-2.5">
+      <div className="shrink-0 px-4 pt-3 pb-nav-safe border-t border-[var(--divider)] bg-[var(--bg)] space-y-2.5">
         {/* Row 1: Китай · Япония · Корея */}
         <div className="grid grid-cols-3 gap-2">
           {TRADITIONS_ORDER.map((t) => {
