@@ -8,6 +8,8 @@ import {
   FolderInput,
   Images,
   LayoutGrid,
+  NotebookPen,
+  Plus,
   RotateCw,
   Square,
   X,
@@ -18,6 +20,7 @@ import type {
   AppSettings,
   ImportLogError,
   JournalEntry,
+  LessonNote,
   MasterProfile,
   MediaRecord,
   PhotoItem,
@@ -42,7 +45,9 @@ import {
   DEFAULT_EDIT_STATE,
 } from '../utils/image';
 import { formatBytes, formatDateRu } from '../utils/analytics';
+import { formatNoteTime, getLessonNotesForDate } from '../utils/lessonNotes';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
+import { CustomMasterFormModal } from './CustomMasterFormModal';
 
 export interface AddEntryResultSummary {
   entries: JournalEntry[];
@@ -75,6 +80,9 @@ interface AddEntrySheetProps {
   onCreated: (summary: AddEntryResultSummary) => void;
   onOpenJournalFeed: () => void;
   onOpenExpressStudio?: () => void;
+  lessonNotes?: LessonNote[];
+  onOpenQuickNote?: (dateKey?: string) => void;
+  onMastersChanged?: () => Promise<void> | void;
 }
 
 interface BulkDraftItem {
@@ -126,6 +134,9 @@ export function AddEntrySheet({
   onCreated,
   onOpenJournalFeed,
   onOpenExpressStudio,
+  lessonNotes = [],
+  onOpenQuickNote,
+  onMastersChanged,
 }: AddEntrySheetProps) {
   const [mode, setMode] = useState<'menu' | 'single' | 'bulk' | 'done'>('menu');
   const [saving, setSaving] = useState(false);
@@ -150,6 +161,8 @@ export function AddEntrySheet({
   const [ink, setInk] = useState('');
   const [prefillRefPath, setPrefillRefPath] = useState<string | undefined>(undefined);
   const [prefillRefTitle, setPrefillRefTitle] = useState<string | undefined>(undefined);
+  const [showMatchingNotes, setShowMatchingNotes] = useState(false);
+  const [addMasterOpen, setAddMasterOpen] = useState(false);
 
   // Bulk import draft state (default tradition = null — «Не указана»)
   const [bulkItems, setBulkItems] = useState<BulkDraftItem[]>([]);
@@ -287,7 +300,11 @@ export function AddEntrySheet({
   if (!open) return null;
 
   const materials = getMaterialOptions(settings);
-  const visibleMasters = masters.filter((m) => m.tradition === tradition);
+  const visibleMasters = masters.filter(
+    (m) =>
+      m.showInQuickPick !== false &&
+      (m.tradition === tradition || m.traditionUnspecified)
+  );
   const visibleStyles = styles.filter((s) => s.tradition === tradition);
   const batchMasters = batchTradition ? masters.filter((m) => m.tradition === batchTradition) : masters;
   const batchStyles = batchTradition ? styles.filter((s) => s.tradition === batchTradition) : styles;
@@ -974,6 +991,28 @@ export function AddEntrySheet({
               </button>
             )}
 
+            {onOpenQuickNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenQuickNote();
+                }}
+                data-testid="menu-lesson-note-btn"
+                className="w-full min-h-[66px] p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] text-[var(--text)] flex items-center gap-4 text-left hover:bg-[var(--surface-2)] transition-colors"
+              >
+                <span className="w-11 h-11 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                  <NotebookPen size={21} className="text-[var(--yume-red-text)]" />
+                </span>
+                <span className="block">
+                  <span className="block text-base font-semibold">Заметка с занятия</span>
+                  <span className="block text-xs text-[var(--text-muted)] mt-0.5">
+                    Записать комментарий прямо во время урока — привяжется к фото дня
+                  </span>
+                </span>
+              </button>
+            )}
+
             <label
               htmlFor="yume-root-files-any-input"
               className="w-full min-h-[58px] p-3.5 rounded-2xl bg-[var(--bg)] border border-[var(--divider)] text-[var(--text)] flex items-center gap-3.5 text-left hover:bg-[var(--surface)] transition-colors cursor-pointer"
@@ -1052,6 +1091,44 @@ export function AddEntrySheet({
               </div>
             </div>
 
+            {(() => {
+              const matchingNotes = getLessonNotesForDate(lessonNotes, date);
+              if (matchingNotes.length === 0) return null;
+              return (
+                <div
+                  data-testid="add-entry-matching-notes-banner"
+                  className="rounded-xl bg-[#FCF8F1] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.14] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowMatchingNotes((v) => !v)}
+                    aria-expanded={showMatchingNotes}
+                    className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left text-xs"
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium text-[#1D1816] dark:text-[#F4EFEF]">
+                      <NotebookPen size={14} className="text-[var(--yume-red-text)] shrink-0" />
+                      Подтянется заметок с занятия: {matchingNotes.length}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                      {showMatchingNotes ? 'Скрыть' : 'Показать'}
+                    </span>
+                  </button>
+                  {showMatchingNotes && (
+                    <div className="px-3 pb-3 space-y-1.5 border-t border-[#E5DACB]/70 dark:border-white/[0.08] pt-2">
+                      {matchingNotes.map((mn) => (
+                        <div key={mn.id} className="text-xs text-[#1D1816] dark:text-[#F4EFEF] leading-relaxed">
+                          <span className="font-semibold tabular-nums text-[var(--text-muted)] mr-1.5">
+                            {formatNoteTime(mn.createdAt)}
+                          </span>
+                          {mn.text}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="space-y-1.5">
               <span className="text-xs text-[var(--text-muted)]">Мастер (необязательно)</span>
               <div className="flex flex-wrap gap-1.5">
@@ -1076,6 +1153,15 @@ export function AddEntrySheet({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setAddMasterOpen(true)}
+                  data-testid="add-entry-custom-master-btn"
+                  className="min-h-[40px] px-3 rounded-xl text-xs font-semibold border border-dashed border-[var(--divider-strong)] text-[#C82E2E] dark:text-[#FF8E8E] inline-flex items-center gap-1"
+                >
+                  <Plus size={13} strokeWidth={2.5} />
+                  Свой мастер
+                </button>
               </div>
             </div>
 
@@ -1477,6 +1563,15 @@ export function AddEntrySheet({
           </div>
         )}
       </div>
+      <CustomMasterFormModal
+        open={addMasterOpen}
+        defaultTradition={tradition}
+        onClose={() => setAddMasterOpen(false)}
+        onSaved={async (created) => {
+          await onMastersChanged?.();
+          setMasterIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
+        }}
+      />
     </div>
   );
 }

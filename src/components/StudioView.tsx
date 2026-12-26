@@ -1180,7 +1180,7 @@ export function StudioView({
       : undefined;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-[calc(7rem+var(--safe-bottom))] lg:pb-12">
       {/* Sub-tabs + Exhibition */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
@@ -2216,7 +2216,7 @@ export function StudioView({
       {/* Модальная 3-колоночная фотогалерея выбора левого / правого листа (+ вкладка Образцы) */}
       {comparePickerSide && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[70] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setComparePickerSide(null)}
           role="dialog"
           aria-modal="true"
@@ -2226,117 +2226,129 @@ export function StudioView({
             {...comparePickerSwipe.handlers}
             style={comparePickerSwipe.dragStyle}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-xl max-h-[88dvh] overflow-y-auto bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] p-4 sm:p-5 pb-[calc(var(--safe-bottom)+1.25rem)] sm:pb-5 space-y-4 sheet-enter"
+            className="w-full sm:max-w-xl h-[92dvh] flex flex-col overflow-x-clip bg-[var(--bg)] text-[var(--text)] rounded-t-3xl sm:rounded-3xl border border-[var(--divider)] shadow-2xl sheet-enter"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-semibold">
-                {comparePickerSide === 'left'
-                  ? 'Выбор левого кадра'
-                  : 'Выбор правого кадра'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setComparePickerSide(null)}
-                aria-label="Закрыть выбор"
-                className="min-w-[40px] min-h-[40px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
-              >
-                <X size={18} />
-              </button>
+            <div
+              data-swipe-back-header="true"
+              className="px-4 sm:px-5 pt-3 pb-3 border-b border-[var(--divider)] shrink-0 space-y-3 bg-[var(--bg)] rounded-t-3xl"
+            >
+              <div className="w-10 h-1 bg-[var(--surface-2)] rounded-full mx-auto sm:hidden" />
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-semibold">
+                  {comparePickerSide === 'left'
+                    ? 'Выбор левого кадра'
+                    : 'Выбор правого кадра'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setComparePickerSide(null)}
+                  aria-label="Закрыть выбор"
+                  className="min-w-[38px] min-h-[38px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--surface)] rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setComparePickerTab('works')}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold ${
+                    comparePickerTab === 'works'
+                      ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  Мои листы
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComparePickerTab('samples')}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold ${
+                    comparePickerTab === 'samples'
+                      ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  Образцы
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[var(--surface)] rounded-xl">
-              <button
-                type="button"
-                onClick={() => setComparePickerTab('works')}
-                className={`min-h-[38px] rounded-lg text-xs font-semibold ${
-                  comparePickerTab === 'works'
-                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                Мои листы
-              </button>
-              <button
-                type="button"
-                onClick={() => setComparePickerTab('samples')}
-                className={`min-h-[38px] rounded-lg text-xs font-semibold ${
-                  comparePickerTab === 'samples'
-                    ? 'bg-[var(--bg)] text-[var(--text)] shadow-sm'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                Образцы
-              </button>
-            </div>
+            <div
+              data-no-swipe-back="true"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-4 sm:p-5 pb-nav-safe sm:pb-6"
+            >
+              {comparePickerTab === 'works' ? (
+                <FramePickerGrid
+                  entries={entries}
+                  masters={masters}
+                  styles={INITIAL_STYLES}
+                  filter={comparePickerFilter}
+                  onChangeFilter={setComparePickerFilter}
+                  singleSelectKey={singleCompareKey}
+                  onPickSingle={(cand) => {
+                    const nextSlot: CompareSlot = {
+                      kind: 'sheet',
+                      entryId: cand.entryId,
+                      photoId: cand.photoId,
+                    };
+                    if (comparePickerSide === 'left') {
+                      setLeftSlot(nextSlot);
+                    } else {
+                      setCompareSource('twoEntries');
+                      setRightSlot(nextSlot);
+                    }
+                    setComparePickerSide(null);
+                  }}
+                />
+              ) : (
+                <div className="space-y-4 pb-8">
+                  {entryReferenceItems.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[var(--text-muted)]">
+                        Загруженные вами образцы ({entryReferenceItems.length})
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {entryReferenceItems.map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onClick={() => {
+                              const refSlot: CompareSlot = {
+                                kind: 'entryRef',
+                                entryId: e.id,
+                                mediaId: e.referencePhotoId!,
+                              };
+                              if (comparePickerSide === 'left') setLeftSlot(refSlot);
+                              else setRightSlot(refSlot);
+                              setComparePickerSide(null);
+                            }}
+                            className="relative aspect-square w-full shrink-0 rounded-xl overflow-hidden bg-[var(--surface-2)] border border-[var(--divider)] text-left"
+                          >
+                            <MediaImage
+                              mediaId={e.referencePhotoId}
+                              variant="thumb"
+                              alt=""
+                              lazy
+                              compactError
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-black/75 text-[10px] text-white truncate">
+                              {e.monument || formatShortDateRu(e.date)}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
-            {comparePickerTab === 'works' ? (
-              <FramePickerGrid
-                entries={entries}
-                masters={masters}
-                styles={INITIAL_STYLES}
-                filter={comparePickerFilter}
-                onChangeFilter={setComparePickerFilter}
-                singleSelectKey={singleCompareKey}
-                onPickSingle={(cand) => {
-                  const nextSlot: CompareSlot = {
-                    kind: 'sheet',
-                    entryId: cand.entryId,
-                    photoId: cand.photoId,
-                  };
-                  if (comparePickerSide === 'left') {
-                    setLeftSlot(nextSlot);
-                  } else {
-                    setCompareSource('twoEntries');
-                    setRightSlot(nextSlot);
-                  }
-                  setComparePickerSide(null);
-                }}
-              />
-            ) : (
-              <div className="space-y-4">
-                {entryReferenceItems.length > 0 && (
                   <div className="space-y-2">
                     <div className="text-xs font-semibold text-[var(--text-muted)]">
-                      Загруженные вами образцы ({entryReferenceItems.length})
+                      Классические памятники из справочника ({museumWorkAssets.length})
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {entryReferenceItems.map((e) => (
-                        <button
-                          key={e.id}
-                          type="button"
-                          onClick={() => {
-                            const refSlot: CompareSlot = {
-                              kind: 'entryRef',
-                              entryId: e.id,
-                              mediaId: e.referencePhotoId!,
-                            };
-                            if (comparePickerSide === 'left') setLeftSlot(refSlot);
-                            else setRightSlot(refSlot);
-                            setComparePickerSide(null);
-                          }}
-                          className="relative aspect-[4/5] rounded-xl overflow-hidden bg-[var(--surface-2)] border border-[var(--divider)] text-left"
-                        >
-                          <MediaImage
-                            mediaId={e.referencePhotoId}
-                            alt=""
-                            lazy
-                            className="w-full h-full object-cover"
-                          />
-                          <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-black/70 text-[10px] text-white truncate">
-                            {e.monument || formatShortDateRu(e.date)}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-[var(--text-muted)]">
-                    Классические памятники из справочника ({museumWorkAssets.length})
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 max-h-[340px] overflow-y-auto p-0.5">
-                    {museumWorkAssets.map((asset) => (
+                    <div className="grid grid-cols-3 gap-2">
+                      {museumWorkAssets.map((asset) => (
                       <button
                         key={asset.id}
                         type="button"
@@ -2358,6 +2370,7 @@ export function StudioView({
                 </div>
               </div>
             )}
+            </div>
           </div>
         </div>
       )}

@@ -19,9 +19,9 @@ import {
 import { extractHanChars, STROKE_COLLECTIONS } from '../data/strokeCollections';
 import { getMasterAsset, REFERENCE_ASSETS } from '../data/referenceAssets';
 import type { MasterProfile, PeekTarget, StyleProfile, Tradition } from '../types/models';
-import { deleteCustomMaster, getCachedStrokeChars, saveCustomMaster } from '../utils/db';
-import { createId } from '../utils/image';
+import { deleteCustomMaster, getCachedStrokeChars } from '../utils/db';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
+import { CustomMasterFormModal } from './CustomMasterFormModal';
 import { prefetchCommonsAssets, ReferenceImage } from './ReferenceImage';
 import { StrokeOrderPlayer } from './StrokeOrderPlayer';
 import { StrokePacksManager } from './StrokePacksManager';
@@ -89,11 +89,6 @@ export function ReferenceView({
   const [globalQuery, setGlobalQuery] = useState('');
   const [onlyBookmarks, setOnlyBookmarks] = useState(false);
   const [showAddMaster, setShowAddMaster] = useState(false);
-  const [mName, setMName] = useState('');
-  const [mNative, setMNative] = useState('');
-  const [mTradition, setMTradition] = useState<Tradition>('china');
-  const [mEra, setMEra] = useState('');
-  const [mSummary, setMSummary] = useState('');
 
   // Порядок черт (hanzi-writer + живая кисть)
   const [strokeChar, setStrokeChar] = useState('永');
@@ -168,7 +163,7 @@ export function ReferenceView({
     bookmarks.masters.length + bookmarks.styles.length + bookmarks.works.length;
 
   const filteredMasters = masters.filter((m) => {
-    if (traditionFilter !== 'all' && m.tradition !== traditionFilter) return false;
+    if (traditionFilter !== 'all' && m.tradition !== traditionFilter && !m.traditionUnspecified) return false;
     if (onlyBookmarks && !bookmarks.masters.includes(m.id)) return false;
     return true;
   });
@@ -189,31 +184,6 @@ export function ReferenceView({
     setAnimSeq((n) => n + 1);
     setIsAnimating(true);
     setTimeout(() => setIsAnimating(false), 1200);
-  };
-
-  const handleAddMaster = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mName.trim()) return;
-    const profile: MasterProfile = {
-      id: createId('master'),
-      name: mName.trim(),
-      nativeName: mNative.trim() || mName.trim(),
-      lang: TRADITION_META[mTradition].lang,
-      tradition: mTradition,
-      era: mEra.trim() || 'Личная подборка',
-      summary: mSummary.trim() || 'Добавленный пользовательский мастер или современный каллиграф.',
-      features: [],
-      keyWorks: [],
-      recommendedStyles: [],
-      isCustom: true,
-    };
-    await saveCustomMaster(profile);
-    await onMastersChanged();
-    setMName('');
-    setMNative('');
-    setMEra('');
-    setMSummary('');
-    setShowAddMaster(false);
   };
 
   const handleDeleteMaster = async (id: string) => {
@@ -509,10 +479,11 @@ export function ReferenceView({
             <button
               type="button"
               onClick={() => setShowAddMaster(true)}
+              data-testid="reference-add-custom-master-btn"
               className="min-h-[38px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Plus size={14} strokeWidth={2.5} />
-              Свой
+              Свой мастер
             </button>
           </div>
 
@@ -544,13 +515,19 @@ export function ReferenceView({
 
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span
-                          className="inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full text-[10px] font-semibold leading-tight"
-                          style={{ backgroundColor: meta.color, color: '#070102' }}
-                        >
-                          <TraditionFlowerBadge tradition={m.tradition} size={13} />
-                          {meta.label}
-                        </span>
+                        {m.traditionUnspecified ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold leading-tight bg-[var(--bg)] border border-[var(--divider)] text-[var(--text-muted)]">
+                            Свой мастер
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 pl-1 pr-2 py-0.5 rounded-full text-[10px] font-semibold leading-tight"
+                            style={{ backgroundColor: meta.color, color: '#070102' }}
+                          >
+                            <TraditionFlowerBadge tradition={m.tradition} size={13} />
+                            {meta.label}
+                          </span>
+                        )}
                         {onToggleBookmark && (
                           <button
                             type="button"
@@ -1337,89 +1314,14 @@ export function ReferenceView({
         </div>
       )}
 
-      {/* Модальное окно добавления своего мастера */}
-      {showAddMaster && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowAddMaster(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={handleAddMaster}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain bg-[var(--bg)] rounded-t-3xl sm:rounded-3xl p-5 pb-28 sm:pb-6 space-y-3.5 sheet-enter"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold">Добавить своего мастера</h3>
-              <button
-                type="button"
-                onClick={() => setShowAddMaster(false)}
-                className="min-w-[44px] min-h-[44px] rounded-xl bg-[var(--surface)] flex items-center justify-center"
-                aria-label="Закрыть"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5">
-              {TRADITIONS_ORDER.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setMTradition(t)}
-                  style={
-                    mTradition === t
-                      ? { backgroundColor: TRADITION_META[t].color, color: '#070102' }
-                      : undefined
-                  }
-                  className={`min-h-[42px] rounded-xl text-xs font-semibold ${
-                    mTradition === t ? '' : 'bg-[var(--surface)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {TRADITION_META[t].label}
-                </button>
-              ))}
-            </div>
-
-            <input
-              type="text"
-              required
-              value={mName}
-              onChange={(e) => setMName(e.target.value)}
-              placeholder="Имя мастера (например: Су Ши)"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm"
-            />
-            <input
-              type="text"
-              value={mNative}
-              onChange={(e) => setMNative(e.target.value)}
-              placeholder="Оригинальное написание (например: 蘇軾)"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm"
-            />
-            <input
-              type="text"
-              value={mEra}
-              onChange={(e) => setMEra(e.target.value)}
-              placeholder="Эпоха или век"
-              className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm"
-            />
-            <textarea
-              rows={2}
-              value={mSummary}
-              onChange={(e) => setMSummary(e.target.value)}
-              placeholder="Краткая заметка об особенностях письма"
-              className="w-full p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] text-sm resize-none"
-            />
-            <button
-              type="submit"
-              className="w-full min-h-[48px] rounded-xl bg-[#D93232] text-white text-sm font-semibold"
-            >
-              Сохранить мастера
-            </button>
-          </form>
-        </div>
-      )}
+      <CustomMasterFormModal
+        open={showAddMaster}
+        defaultTradition={traditionFilter === 'all' ? null : traditionFilter}
+        onClose={() => setShowAddMaster(false)}
+        onSaved={async () => {
+          await onMastersChanged();
+        }}
+      />
       {showPacksManager && (
         <StrokePacksManager
           mode="modal"

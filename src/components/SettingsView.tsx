@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { ChevronLeft } from 'lucide-react';
 import { INITIAL_MASTERS } from '../data/catalog';
-import type { AppSettings, ImportLogEntry, MasterProfile } from '../types/models';
+import type { AppSettings, ImportLogEntry, JournalEntry, MasterProfile } from '../types/models';
 import {
   getDetailedStorageBreakdown,
   getImportLogs,
@@ -13,6 +13,7 @@ import {
   countCustomLibraryItems,
   formatKindNotesSubtitle,
   formatLibrarySubtitle,
+  formatMyMastersSubtitle,
   formatPacksSubtitle,
   formatSealSubtitle,
   formatStorageAlertBadge,
@@ -26,6 +27,7 @@ import { AboutSettingsPage } from './settings/AboutSettingsPage';
 import { AppearanceSettingsPage } from './settings/AppearanceSettingsPage';
 import { KindNotesSettingsPage } from './settings/KindNotesSettingsPage';
 import { LibrarySettingsPage } from './settings/LibrarySettingsPage';
+import { MyMastersSettingsPage } from './settings/MyMastersSettingsPage';
 import { PacksSettingsPage } from './settings/PacksSettingsPage';
 import { SealSettingsPage } from './settings/SealSettingsPage';
 import { SettingsHub } from './settings/SettingsHub';
@@ -37,10 +39,12 @@ import { useEdgeSwipeBack } from '../hooks/useEdgeSwipeBack';
 interface SettingsViewProps {
   settings: AppSettings;
   masters: MasterProfile[];
+  entries?: JournalEntry[];
   subpage: SettingsSubpageId | null;
   onChangeSubpage: (next: SettingsSubpageId | null) => void;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onMastersChanged: () => Promise<void>;
+  onViewMasterProgress?: (masterId: string) => void;
   onOpenInstallGuide: () => void;
   onDataImported: () => Promise<void>;
   onShowAllEntries: () => void;
@@ -51,10 +55,12 @@ interface SettingsViewProps {
 export function SettingsView({
   settings,
   masters,
+  entries = [],
   subpage,
   onChangeSubpage,
   onUpdateSettings,
   onMastersChanged,
+  onViewMasterProgress,
   onOpenInstallGuide,
   onDataImported,
   onShowAllEntries,
@@ -145,12 +151,19 @@ export function SettingsView({
           />
         )}
 
+        {subpage === 'masters' && (
+          <MyMastersSettingsPage
+            masters={masters}
+            entries={entries}
+            onMastersChanged={onMastersChanged}
+            onViewMasterProgress={onViewMasterProgress}
+          />
+        )}
+
         {subpage === 'library' && (
           <LibrarySettingsPage
             settings={settings}
-            masters={masters}
             onUpdateSettings={onUpdateSettings}
-            onMastersChanged={onMastersChanged}
           />
         )}
 
@@ -197,6 +210,10 @@ export function SettingsView({
       sealSubtitle={formatSealSubtitle(settings.seal)}
       appearanceSubtitle={formatThemeTraditionsSubtitle(settings)}
       kindNotesSubtitle={formatKindNotesSubtitle(settings)}
+      myMastersSubtitle={formatMyMastersSubtitle(
+        masters,
+        new Set(INITIAL_MASTERS.map((m) => m.id))
+      )}
       librarySubtitle={formatLibrarySubtitle(
         countCustomLibraryItems(
           settings,

@@ -6,6 +6,7 @@ import type {
   AddEntryPrefill,
   ImportLogError,
   JournalEntry,
+  LessonNote,
   MainTab,
   MasterProfile,
   PeekTarget,
@@ -25,13 +26,16 @@ import {
   addImportLog,
   DEFAULT_SETTINGS,
   deleteEntriesAndMedia,
+  deleteLessonNote,
   exportBackupZip,
   getAllEntries,
+  getAllLessonNotes,
   getAllTempFrames,
   getMergedMasters,
   loadSettings,
   migrateLegacyBlobMediaRecords,
   pruneExpiredTempFrames,
+  putLessonNote,
   saveSettings,
 } from './utils/db';
 import {
@@ -72,6 +76,8 @@ import {
 } from './components/AddEntrySheet';
 import { ExpressStudioModal, EXPRESS_OPEN_STORAGE_KEY } from './components/ExpressStudioModal';
 import { EntryDetailModal } from './components/EntryDetailModal';
+import { QuickLessonNoteSheet } from './components/QuickLessonNoteSheet';
+import { LessonNotesArchiveModal } from './components/LessonNotesArchiveModal';
 import { PeekSheet } from './components/PeekSheet';
 import { GlossaryPopoverProvider } from './components/GlossaryTermText';
 
@@ -86,6 +92,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
+  const [lessonNotes, setLessonNotes] = useState<LessonNote[]>([]);
   const [masters, setMasters] = useState<MasterProfile[]>([]);
   const [activeTab, setActiveTab] = useState<MainTab>('journal');
   const [settingsSubpage, setSettingsSubpage] = useState<SettingsSubpageId | null>(null);
@@ -103,6 +110,12 @@ export default function App() {
 
   const [addOpen, setAddOpen] = useState(false);
   const [expressOpen, setExpressOpen] = useState(false);
+  const [quickNoteState, setQuickNoteState] = useState<{
+    open: boolean;
+    initialDate?: string;
+    editingNote?: LessonNote | null;
+  }>({ open: false });
+  const [notesArchiveOpen, setNotesArchiveOpen] = useState(false);
   const [addPrefill, setAddPrefill] = useState<AddEntryPrefill | null>(null);
   const [rootPickedBatch, setRootPickedBatch] = useState<RootPickedBatch | null>(null);
   const batchNonceRef = useRef(0);
@@ -115,11 +128,16 @@ export default function App() {
   const noteToastTimerRef = useRef<number | null>(null);
   const [backupExportBusy, setBackupExportBusy] = useState(false);
 
-  // Soft 6-second Undo deletion queue
+  // Soft 6-second Undo deletion queue (entries)
   const [pendingDeletionIds, setPendingDeletionIds] = useState<string[]>([]);
   const [undoDeleteCount, setUndoDeleteCount] = useState<number>(0);
   const pendingDeletionRef = useRef<string[]>([]);
   const undoTimerRef = useRef<number | null>(null);
+
+  // Soft 5-second Undo deletion queue (lessonNotes)
+  const [pendingDeletedNote, setPendingDeletedNote] = useState<LessonNote | null>(null);
+  const pendingDeletedNoteRef = useRef<LessonNote | null>(null);
+  const noteUndoTimerRef = useRef<number | null>(null);
 
   const showKindNoteToast = useCallback(
     (category: 'afterUpload' | 'gentle') => {
@@ -158,14 +176,16 @@ export default function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [loadedSettings, loadedEntries, loadedMasters] = await Promise.all([
+    const [loadedSettings, loadedEntries, loadedMasters, loadedNotes] = await Promise.all([
       loadSettings(),
       getAllEntries(),
       getMergedMasters(),
+      getAllLessonNotes(),
     ]);
     setSettings(loadedSettings);
     setEntries(loadedEntries);
     setMasters(loadedMasters);
+    setLessonNotes(loadedNotes);
   }, []);
 
   useEffect(() => {
@@ -575,12 +595,67 @@ export default function App() {
     setUndoDeleteCount(0);
   }, []);
 
+  const handleSaveLessonNote = useCallback(async (note: LessonNote) => {
+    const saved = await putLessonNote(note);
+    setLessonNotes((prev) => {
+      const exists = prev.some((n) => n.id === saved.id);
+      const next = exists ? prev.map((n) => (n.id === saved.id ? saved : n)) : [saved, ...prev];
+      return next.sort((a, b) => b.createdAt - a.createdAt);
+    });
+  }, []);
+
+  const flushPendingDeletedNote = useCallback(async () => {
+    const pending = pendingDeletedNoteRef.current;
+    if (noteUndoTimerRef.current) {
+      window.clearTimeout(noteUndoTimerRef.current);
+      noteUndoTimerRef.current = null;
+    }
+    if (!pending) {
+      setPendingDeletedNote(null);
+      return;
+    }
+    pendingDeletedNoteRef.current = null;
+    setPendingDeletedNote(null);
+    await deleteLessonNote(pending.id);
+  }, []);
+
+  const handleRequestDeleteLessonNote = useCallback((note: LessonNote) => {
+    if (pendingDeletedNoteRef.current && pendingDeletedNoteRef.current.id !== note.id) {
+      const prev = pendingDeletedNoteRef.current;
+      if (noteUndoTimerRef.current) {
+        window.clearTimeout(noteUndoTimerRef.current);
+        noteUndoTimerRef.current = null;
+      }
+      pendingDeletedNoteRef.current = null;
+      void deleteLessonNote(prev.id);
+    }
+    pendingDeletedNoteRef.current = note;
+    setPendingDeletedNote(note);
+    noteUndoTimerRef.current = window.setTimeout(() => {
+      void flushPendingDeletedNote();
+    }, 5000);
+  }, [flushPendingDeletedNote]);
+
+  const handleUndoDeleteLessonNote = useCallback(() => {
+    if (noteUndoTimerRef.current) {
+      window.clearTimeout(noteUndoTimerRef.current);
+      noteUndoTimerRef.current = null;
+    }
+    pendingDeletedNoteRef.current = null;
+    setPendingDeletedNote(null);
+  }, []);
+
   useEffect(() => {
     const flushOnLeave = () => {
       const ids = pendingDeletionRef.current;
       if (ids.length > 0) {
         pendingDeletionRef.current = [];
         void deleteEntriesAndMedia(ids);
+      }
+      const note = pendingDeletedNoteRef.current;
+      if (note) {
+        pendingDeletedNoteRef.current = null;
+        void deleteLessonNote(note.id);
       }
     };
     window.addEventListener('pagehide', flushOnLeave);
@@ -590,6 +665,9 @@ export default function App() {
       window.removeEventListener('beforeunload', flushOnLeave);
       if (undoTimerRef.current) {
         window.clearTimeout(undoTimerRef.current);
+      }
+      if (noteUndoTimerRef.current) {
+        window.clearTimeout(noteUndoTimerRef.current);
       }
     };
   }, []);
@@ -635,6 +713,14 @@ export default function App() {
   const visibleEntries = useMemo(
     () => filterVisibleEntries(entries, pendingDeletionIds),
     [entries, pendingDeletionIds]
+  );
+
+  const visibleLessonNotes = useMemo(
+    () =>
+      pendingDeletedNote
+        ? lessonNotes.filter((n) => n.id !== pendingDeletedNote.id)
+        : lessonNotes,
+    [lessonNotes, pendingDeletedNote]
   );
 
   const selectedEntryIndex = selectedEntryId
@@ -872,6 +958,11 @@ export default function App() {
             onExportBackup={handleExportBackupFromBanner}
             onDismissBackupReminder={handleDismissBackupReminder}
             backupExportBusy={backupExportBusy}
+            lessonNotes={visibleLessonNotes}
+            onOpenNotesArchive={() => setNotesArchiveOpen(true)}
+            onOpenQuickNoteForDate={(dateKey) =>
+              setQuickNoteState({ open: true, initialDate: dateKey, editingNote: null })
+            }
           />
         )}
 
@@ -906,10 +997,12 @@ export default function App() {
           <SettingsView
             settings={settings}
             masters={masters}
+            entries={visibleEntries}
             subpage={settingsSubpage}
             onChangeSubpage={setSettingsSubpage}
             onUpdateSettings={handleUpdateSettings}
             onMastersChanged={refreshAll}
+            onViewMasterProgress={handleViewMasterProgress}
             onOpenInstallGuide={() => setInstallGuideOpen(true)}
             onDataImported={refreshAll}
             onShowAllEntries={handleShowAllEntries}
@@ -978,6 +1071,27 @@ export default function App() {
         </div>
       )}
 
+      {pendingDeletedNote && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="undo-note-delete-toast"
+          className="fixed bottom-[calc(4.9rem+var(--safe-bottom))] lg:bottom-6 left-3 right-3 sm:left-1/2 sm:-translate-x-1/2 sm:max-w-md z-[63] px-4 py-3 rounded-2xl bg-[#1A1617] dark:bg-[#2A2425] text-white shadow-xl border border-white/15 flex items-center justify-between gap-3 animate-fade"
+        >
+          <span className="text-xs sm:text-sm font-medium">
+            Заметка удалена
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDeleteLessonNote}
+            data-testid="undo-note-delete-btn"
+            className="min-h-[34px] px-3 rounded-xl bg-[#D93232] text-white text-xs font-semibold shrink-0"
+          >
+            Отменить
+          </button>
+        </div>
+      )}
+
       <BottomNav
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
@@ -1000,6 +1114,11 @@ export default function App() {
         onCreated={(summary) => void handleEntriesCreated(summary)}
         onOpenJournalFeed={handleShowAllEntries}
         onOpenExpressStudio={() => setExpressOpen(true)}
+        lessonNotes={visibleLessonNotes}
+        onOpenQuickNote={(dateKey) =>
+          setQuickNoteState({ open: true, initialDate: dateKey, editingNote: null })
+        }
+        onMastersChanged={refreshAll}
       />
 
       <ExpressStudioModal
@@ -1053,8 +1172,43 @@ export default function App() {
           onCompareWithReference={handleCompareWithReference}
           onComparePair={(id, photoId) => handleSelectForCompare({ entryId: id, photoId })}
           onMarkedNeedsReview={() => showKindNoteToast('gentle')}
+          lessonNotes={visibleLessonNotes}
+          onAddLessonNote={(dateKey) =>
+            setQuickNoteState({ open: true, initialDate: dateKey, editingNote: null })
+          }
+          onEditLessonNote={(note) =>
+            setQuickNoteState({ open: true, initialDate: note.date, editingNote: note })
+          }
+          onUpdateLessonNote={handleSaveLessonNote}
+          onDeleteLessonNote={handleRequestDeleteLessonNote}
         />
       )}
+
+      <LessonNotesArchiveModal
+        open={notesArchiveOpen}
+        notes={visibleLessonNotes}
+        entries={visibleEntries}
+        onClose={() => setNotesArchiveOpen(false)}
+        onNewNote={(dateKey) =>
+          setQuickNoteState({ open: true, initialDate: dateKey, editingNote: null })
+        }
+        onEditNote={(note) =>
+          setQuickNoteState({ open: true, initialDate: note.date, editingNote: note })
+        }
+        onRequestDeleteNote={handleRequestDeleteLessonNote}
+        onUpdateNote={handleSaveLessonNote}
+        onOpenEntry={(entry) => setSelectedEntryId(entry.id)}
+      />
+
+      <QuickLessonNoteSheet
+        open={quickNoteState.open}
+        initialDate={quickNoteState.initialDate}
+        editingNote={quickNoteState.editingNote}
+        allNotes={visibleLessonNotes}
+        onSave={handleSaveLessonNote}
+        onDelete={handleRequestDeleteLessonNote}
+        onClose={() => setQuickNoteState({ open: false })}
+      />
 
       {activeNoteToast && (
         <div

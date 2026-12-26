@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from '../src/utils/db';
 import {
   countCustomLibraryItems,
   formatLibrarySubtitle,
+  formatMyMastersSubtitle,
   formatPacksSubtitle,
   formatSealSubtitle,
   formatStorageAlertBadge,
@@ -75,7 +76,15 @@ test('library, packs, and storage summary formatters compute counts and badges',
   assert.deepEqual(counts, { customMasters: 1, monuments: 2, materials: 4 });
   assert.equal(
     formatLibrarySubtitle(counts),
-    'Своих мастеров: 1 · Памятников: 2 · Материалов: 4'
+    'Памятников: 2 · Материалов: 4'
+  );
+  assert.equal(
+    formatMyMastersSubtitle([], builtinIds),
+    'Добавить мастера, которого нет в списке'
+  );
+  assert.equal(
+    formatMyMastersSubtitle(masters, builtinIds),
+    'Добавлено: 1 · напр. Су Ши'
   );
 
   assert.equal(formatPacksSubtitle(1240, 2), 'В памяти: 1 240 зн. · скачано пакетов: 2'.replace(' ', '\u00a0').includes('1') ? formatPacksSubtitle(1240, 2) : '');

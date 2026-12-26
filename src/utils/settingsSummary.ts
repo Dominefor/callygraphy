@@ -7,6 +7,7 @@ export type SettingsSubpageId =
   | 'seal'
   | 'appearance'
   | 'kindNotes'
+  | 'masters'
   | 'library'
   | 'packs'
   | 'storage'
@@ -17,7 +18,8 @@ export const SETTINGS_SUBPAGE_TITLES: Record<SettingsSubpageId, string> = {
   seal: 'Личная печать',
   appearance: 'Тема и традиции',
   kindNotes: 'Записки поддержки',
-  library: 'Мои памятники и материалы',
+  masters: 'Мои мастера каллиграфии',
+  library: 'Памятники и материалы',
   packs: 'Офлайн-знаки и пакеты черт',
   storage: 'Хранилище и резервные копии',
   updates: 'Установка и обновления',
@@ -71,12 +73,27 @@ export function countCustomLibraryItems(
   return { customMasters, monuments, materials };
 }
 
+export function formatMyMastersSubtitle(
+  masters: MasterProfile[],
+  builtinMasterIds: ReadonlySet<string>
+): string {
+  const custom = masters.filter((m) => m.isCustom && !builtinMasterIds.has(m.id));
+  if (custom.length === 0) {
+    return 'Добавить мастера, которого нет в списке';
+  }
+  const preview = custom
+    .slice(0, 2)
+    .map((m) => m.name)
+    .join(', ');
+  return `Добавлено: ${custom.length} · напр. ${preview}`;
+}
+
 export function formatLibrarySubtitle(counts: {
   customMasters: number;
   monuments: number;
   materials: number;
 }): string {
-  return `Своих мастеров: ${counts.customMasters} · Памятников: ${counts.monuments} · Материалов: ${counts.materials}`;
+  return `Памятников: ${counts.monuments} · Материалов: ${counts.materials}`;
 }
 
 export function formatPacksSubtitle(charsCount: number, packsCount: number): string {

@@ -191,6 +191,10 @@ export interface MasterProfile {
   recommendedStyles: string[];
   isCustom?: boolean;
   referencePhotoId?: string;
+  /** When false, hidden from quick-pick chips in AddEntrySheet (still shown in Reference & filters). Defaults to true. */
+  showInQuickPick?: boolean;
+  /** True when user picked "Не указана" tradition for a custom master. */
+  traditionUnspecified?: boolean;
 }
 
 export interface StyleProfile {
@@ -224,6 +228,18 @@ export interface TempFrameRecord {
   height: number;
   rotate: 0 | 90 | 180 | 270;
   toneMode: 'original' | 'autoPaper' | 'cleanInk';
+}
+
+export interface LessonNote {
+  id: string;
+  /** LOCAL YYYY-MM-DD (via getLocalDateKey, never toISOString!) */
+  date: string;
+  createdAt: number;
+  updatedAt: number;
+  text: string;
+  tags: string[];
+  /** Optional manual links to entries on other dates */
+  linkedEntryIds?: string[];
 }
 
 export interface AppSettings {

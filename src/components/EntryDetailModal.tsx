@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRightToLine,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Flag,
   Heart,
   ImagePlus,
+  Link2,
   Maximize2,
+  MoreHorizontal,
+  NotebookPen,
+  Pencil,
+  Plus,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
@@ -21,6 +29,7 @@ import type {
   AppSettings,
   ImportLogError,
   JournalEntry,
+  LessonNote,
   MasterProfile,
   MediaRecord,
   PeekTarget,
@@ -54,6 +63,11 @@ import {
 import { mediaFieldToBlob, mediaFieldToBuffer } from '../utils/mediaStorage';
 import { rotateMedia90 } from '../utils/rotateMedia';
 import { formatDateRu } from '../utils/analytics';
+import {
+  appendNoteTextToEntryNote,
+  formatNoteTime,
+  getLessonNotesForEntry,
+} from '../utils/lessonNotes';
 import { TraditionFlowerBadge } from './brand/TraditionFlowerBadge';
 import { FrameEditorModal } from './FrameEditorModal';
 import { ImageViewerModal } from './ImageViewerModal';
@@ -92,6 +106,11 @@ interface EntryDetailModalProps {
   onComparePair: (entryId: string, photoId?: string) => void;
   onSelectForCompare?: (target: StudioCompareTarget) => void;
   onCompareWithReference?: (entryId: string, photoId?: string) => void;
+  lessonNotes?: LessonNote[];
+  onAddLessonNote?: (dateKey: string) => void;
+  onEditLessonNote?: (note: LessonNote) => void;
+  onUpdateLessonNote?: (note: LessonNote) => Promise<void> | void;
+  onDeleteLessonNote?: (note: LessonNote) => void;
 }
 
 export function EntryDetailModal({
@@ -112,6 +131,11 @@ export function EntryDetailModal({
   onSelectForCompare,
   onCompareWithReference,
   onMarkedNeedsReview,
+  lessonNotes = [],
+  onAddLessonNote,
+  onEditLessonNote,
+  onUpdateLessonNote,
+  onDeleteLessonNote,
 }: EntryDetailModalProps & { onMarkedNeedsReview?: () => void }) {
   const [photoIdx, setPhotoIdx] = useState(() =>
     Math.max(0, entry.photos.findIndex((p) => p.id === entry.coverPhotoId))
@@ -134,6 +158,16 @@ export function EntryDetailModal({
   const [editingMeta, setEditingMeta] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState(entry.note);
+  const [lessonNotesExpanded, setLessonNotesExpanded] = useState(() =>
+    getLessonNotesForEntry(lessonNotes, entry).length > 0
+  );
+  const [openNoteMenuId, setOpenNoteMenuId] = useState<string | null>(null);
+  const [movingNoteId, setMovingNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNoteDraft(entry.note);
+  }, [entry.id, entry.note]);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   useBackStackEntry(true, onClose);
@@ -1212,6 +1246,207 @@ export function EntryDetailModal({
             </div>
           )}
 
+          {/* Auto-linked Lesson Notes (non-destructive, never overwrites entry.note) */}
+          {(() => {
+            const linkedLessonNotes = getLessonNotesForEntry(lessonNotes, entry);
+            if (linkedLessonNotes.length === 0 && !onAddLessonNote) return null;
+            return (
+              <div
+                data-testid="entry-lesson-notes-block"
+                className="rounded-2xl bg-[#FCF8F1] dark:bg-[#23201C] border border-[#E5DACB] dark:border-white/[0.14] overflow-hidden"
+              >
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLessonNotesExpanded((v) => !v)}
+                    aria-expanded={lessonNotesExpanded}
+                    className="flex items-center gap-2 text-left min-w-0 flex-1"
+                  >
+                    <NotebookPen size={15} className="text-[var(--yume-red-text)] shrink-0" />
+                    <span className="text-xs font-semibold text-[#1D1816] dark:text-[#F4EFEF] truncate tabular-nums">
+                      Заметки с занятия ({linkedLessonNotes.length})
+                    </span>
+                    {lessonNotesExpanded ? (
+                      <ChevronUp size={15} className="text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <ChevronDown size={15} className="text-[var(--text-muted)] shrink-0" />
+                    )}
+                  </button>
+                  {onAddLessonNote && (
+                    <button
+                      type="button"
+                      onClick={() => onAddLessonNote(entry.date)}
+                      data-testid="entry-add-lesson-note-btn"
+                      className="min-h-[30px] px-2.5 rounded-lg bg-white dark:bg-white/10 border border-[#E5DACB] dark:border-white/15 text-[11px] font-semibold text-[#1D1816] dark:text-[#F4EFEF] inline-flex items-center gap-1 shrink-0"
+                    >
+                      <Plus size={12} />
+                      Добавить
+                    </button>
+                  )}
+                </div>
+
+                {lessonNotesExpanded && (
+                  <div className="px-3.5 pb-3.5 space-y-2 border-t border-[#E5DACB]/70 dark:border-white/[0.08] pt-2.5">
+                    {linkedLessonNotes.length === 0 ? (
+                      <p className="text-xs text-[var(--text-muted)]">
+                        К этой дате пока нет заметок с занятия.
+                      </p>
+                    ) : (
+                      linkedLessonNotes.map((ln) => {
+                        const isManualLink =
+                          ln.date !== entry.date && Boolean(ln.linkedEntryIds?.includes(entry.id));
+                        const menuOpen = openNoteMenuId === ln.id;
+                        const isMoving = movingNoteId === ln.id;
+                        return (
+                          <div
+                            key={ln.id}
+                            data-testid="entry-lesson-note-item"
+                            className="p-2.5 rounded-xl bg-white/80 dark:bg-black/25 border border-[#E5DACB]/80 dark:border-white/10 space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                                <span className="text-[11px] font-semibold tabular-nums text-[var(--text-muted)]">
+                                  {formatNoteTime(ln.createdAt)}
+                                </span>
+                                {ln.date !== entry.date && (
+                                  <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                                    · {ln.date}
+                                  </span>
+                                )}
+                                {ln.tags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="px-1.5 py-0.5 rounded bg-[var(--surface)] text-[10px] font-medium text-[var(--text)]"
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setOpenNoteMenuId(menuOpen ? null : ln.id)}
+                                aria-label="Действия с заметкой"
+                                className="w-7 h-7 rounded-lg bg-[var(--surface)] flex items-center justify-center shrink-0"
+                              >
+                                <MoreHorizontal size={14} />
+                              </button>
+                            </div>
+                            <p className="text-xs sm:text-[13px] text-[#1D1816] dark:text-[#F4EFEF] leading-relaxed whitespace-pre-wrap break-words">
+                              {ln.text}
+                            </p>
+
+                            {menuOpen && (
+                              <div className="pt-1.5 border-t border-[var(--divider)] flex flex-wrap gap-1.5">
+                                {onEditLessonNote && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenNoteMenuId(null);
+                                      onEditLessonNote(ln);
+                                    }}
+                                    className="min-h-[30px] px-2 rounded-lg bg-[var(--surface)] text-[11px] font-medium inline-flex items-center gap-1"
+                                  >
+                                    <Pencil size={11} />
+                                    Редактировать
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const appended = appendNoteTextToEntryNote(noteDraft, ln);
+                                    setNoteDraft(appended);
+                                    setOpenNoteMenuId(null);
+                                    void patchEntry({ note: appended });
+                                  }}
+                                  data-testid="entry-lesson-note-append-btn"
+                                  className="min-h-[30px] px-2 rounded-lg bg-[var(--surface)] text-[11px] font-medium inline-flex items-center gap-1"
+                                >
+                                  <ArrowRightToLine size={11} />
+                                  Перенести в описание записи
+                                </button>
+                                {onUpdateLessonNote && isManualLink && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenNoteMenuId(null);
+                                      const nextLinks = (ln.linkedEntryIds ?? []).filter(
+                                        (id) => id !== entry.id
+                                      );
+                                      void onUpdateLessonNote({
+                                        ...ln,
+                                        updatedAt: Date.now(),
+                                        linkedEntryIds: nextLinks.length > 0 ? nextLinks : undefined,
+                                      });
+                                    }}
+                                    className="min-h-[30px] px-2 rounded-lg bg-[var(--surface)] text-[11px] font-medium inline-flex items-center gap-1"
+                                  >
+                                    <Link2 size={11} />
+                                    Отвязать
+                                  </button>
+                                )}
+                                {onUpdateLessonNote && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMovingNoteId(isMoving ? null : ln.id)}
+                                    className="min-h-[30px] px-2 rounded-lg bg-[var(--surface)] text-[11px] font-medium inline-flex items-center gap-1"
+                                  >
+                                    <Link2 size={11} />
+                                    К другой дате
+                                  </button>
+                                )}
+                                {onDeleteLessonNote && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenNoteMenuId(null);
+                                      onDeleteLessonNote(ln);
+                                    }}
+                                    className="min-h-[30px] px-2 rounded-lg bg-[var(--surface)] text-[11px] font-medium text-[#C82E2E] dark:text-[#FF8E8E] inline-flex items-center gap-1"
+                                  >
+                                    <Trash2 size={11} />
+                                    Удалить
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {isMoving && onUpdateLessonNote && (
+                              <div className="pt-1.5 flex items-center gap-2">
+                                <input
+                                  type="date"
+                                  defaultValue={ln.date}
+                                  aria-label="Новая дата заметки"
+                                  onChange={(e) => {
+                                    if (!e.target.value) return;
+                                    setMovingNoteId(null);
+                                    setOpenNoteMenuId(null);
+                                    void onUpdateLessonNote({
+                                      ...ln,
+                                      date: e.target.value,
+                                      updatedAt: Date.now(),
+                                    });
+                                  }}
+                                  className="min-h-[32px] px-2 rounded-lg bg-[var(--bg)] border border-[var(--divider)] text-xs tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setMovingNoteId(null)}
+                                  className="min-h-[32px] px-2 rounded-lg bg-[var(--surface)] text-xs"
+                                >
+                                  Отмена
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Lesson notes */}
           <label className="block space-y-1.5">
             <span className="text-xs font-semibold text-[var(--text-muted)]">
@@ -1219,10 +1454,11 @@ export function EntryDetailModal({
             </span>
             <textarea
               rows={4}
-              defaultValue={entry.note}
-              onBlur={(e) => {
-                if (e.target.value !== entry.note) {
-                  void patchEntry({ note: e.target.value });
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onBlur={() => {
+                if (noteDraft !== entry.note) {
+                  void patchEntry({ note: noteDraft });
                 }
               }}
               placeholder="Запишите замечание учителя, что удалось и что проверить на следующем занятии..."

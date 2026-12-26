@@ -9,6 +9,7 @@ import {
   Palette,
   RefreshCw,
   Stamp,
+  UserPlus,
 } from 'lucide-react';
 import { APP_VERSION } from '../../data/catalog';
 import type { AppSettings } from '../../types/models';
@@ -20,6 +21,7 @@ interface SettingsHubProps {
   sealSubtitle: string;
   appearanceSubtitle: string;
   kindNotesSubtitle: string;
+  myMastersSubtitle: string;
   librarySubtitle: string;
   packsSubtitle: string;
   storageSubtitle: string;
@@ -86,6 +88,7 @@ export function SettingsHub({
   sealSubtitle,
   appearanceSubtitle,
   kindNotesSubtitle,
+  myMastersSubtitle,
   librarySubtitle,
   packsSubtitle,
   storageSubtitle,
@@ -126,9 +129,16 @@ export function SettingsHub({
 
       <HubGroup title="Библиотека">
         <HubRow
+          icon={<UserPlus size={18} />}
+          iconBgClass="bg-[#FFF1F1] dark:bg-[#3A2022] text-[#C82E2E] dark:text-[#FF8E8E]"
+          title="Мои мастера каллиграфии"
+          subtitle={myMastersSubtitle}
+          onClick={() => onOpenSubpage('masters')}
+        />
+        <HubRow
           icon={<BookMarked size={18} />}
           iconBgClass="bg-[#FFF8E6] dark:bg-[#332914] text-[#8A6100] dark:text-[#F5C74B]"
-          title="Мои памятники и материалы"
+          title="Памятники и материалы"
           subtitle={librarySubtitle}
           onClick={() => onOpenSubpage('library')}
         />

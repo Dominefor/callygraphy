@@ -15,6 +15,7 @@ import {
   Loader2,
   Maximize2,
   MoreHorizontal,
+  NotebookPen,
   Plus,
   RotateCw,
   Search,
@@ -25,6 +26,7 @@ import {
 import { getTraditionMetaOrNull, TRADITION_META, TRADITIONS_ORDER } from '../data/catalog';
 import type {
   JournalEntry,
+  LessonNote,
   MasterProfile,
   PeekTarget,
   StudioCompareTarget,
@@ -49,6 +51,7 @@ import { saveEntry } from '../utils/db';
 import { rotateMedia90 } from '../utils/rotateMedia';
 import { isDemoEntry } from '../utils/demoDetector';
 import { shouldShowBackupReminder } from '../utils/backupReminder';
+import { getLessonNotesCountByDate } from '../utils/lessonNotes';
 import {
   computeCommemorativeSeals,
   computeEvolutionTriplet,
@@ -93,6 +96,9 @@ interface JournalViewProps {
   onExportBackup?: () => Promise<void> | void;
   onDismissBackupReminder?: () => void;
   backupExportBusy?: boolean;
+  lessonNotes?: LessonNote[];
+  onOpenNotesArchive?: () => void;
+  onOpenQuickNoteForDate?: (dateKey: string) => void;
 }
 
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -119,6 +125,9 @@ export function JournalView({
   onExportBackup,
   onDismissBackupReminder,
   backupExportBusy = false,
+  lessonNotes = [],
+  onOpenNotesArchive,
+  onOpenQuickNoteForDate,
 }: JournalViewProps) {
   const [viewMode, setViewMode] = useState<'calendar' | 'feed' | 'favorites'>('feed');
   const [compareCombined, setCompareCombined] = useState(false);
@@ -232,7 +241,15 @@ export function JournalView({
   );
 
   const byDate = useMemo(() => groupEntriesByDate(filtered), [filtered]);
-  const monthKeys = useMemo(() => getMonthKeys(filtered), [filtered]);
+  const noteCountByDate = useMemo(() => getLessonNotesCountByDate(lessonNotes), [lessonNotes]);
+  const monthKeys = useMemo(() => {
+    const keys = new Set(getMonthKeys(filtered));
+    for (const dateKey of noteCountByDate.keys()) {
+      const ym = dateKey.slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) keys.add(ym);
+    }
+    return Array.from(keys).sort((a, b) => b.localeCompare(a));
+  }, [filtered, noteCountByDate]);
 
   const activeFilterCount =
     filter.traditions.length +
@@ -682,6 +699,8 @@ export function JournalView({
             const ymd = `${ym}-${String(day).padStart(2, '0')}`;
             const dayList = byDate.get(ymd) ?? [];
             const hasEntries = dayList.length > 0;
+            const dayNotesCount = noteCountByDate.get(ymd) ?? 0;
+            const isNoteOnly = !hasEntries && dayNotesCount > 0;
             const totalPhotos = dayList.reduce((s, e) => s + Math.max(1, e.photos.length), 0);
             const hasReview = dayList.some((e) => e.needsReview);
             const coverPhoto = hasEntries ? getCoverPhoto(dayList[0]) : undefined;
@@ -691,19 +710,28 @@ export function JournalView({
               <button
                 key={ymd}
                 type="button"
-                disabled={!hasEntries}
+                disabled={!hasEntries && !isNoteOnly}
+                data-testid={isNoteOnly ? `calendar-note-only-${ymd}` : undefined}
                 onClick={() => {
-                  if (dayList.length === 1) onOpenEntry(dayList[0]);
-                  else setSelectedDayEntries({ date: ymd, list: dayList });
+                  if (hasEntries) {
+                    if (dayList.length === 1) onOpenEntry(dayList[0]);
+                    else setSelectedDayEntries({ date: ymd, list: dayList });
+                  } else if (isNoteOnly) {
+                    onOpenQuickNoteForDate?.(ymd);
+                  }
                 }}
                 aria-label={
                   hasEntries
-                    ? `${formatDateRu(ymd)}: ${dayList.length} ${pluralize(dayList.length, 'запись', 'записи', 'записей')}`
+                    ? `${formatDateRu(ymd)}: ${dayList.length} ${pluralize(dayList.length, 'запись', 'записи', 'записей')}${dayNotesCount > 0 ? `, заметок: ${dayNotesCount}` : ''}`
+                    : isNoteOnly
+                    ? `${formatDateRu(ymd)}: заметок с занятия — ${dayNotesCount}`
                     : `${formatDateRu(ymd)}: нет записей`
                 }
                 className={`relative aspect-square rounded-xl overflow-hidden flex items-center justify-center tabular-nums text-xs font-medium transition-transform ${
                   hasEntries
                     ? 'bg-[var(--surface-2)] active:scale-95 ring-1 ring-[var(--divider-strong)]'
+                    : isNoteOnly
+                    ? 'bg-[#FCF8F1] dark:bg-[#23201C] text-[#1D1816] dark:text-[#F4EFEF] active:scale-95 ring-1 ring-[#D93232]/35'
                     : 'bg-[var(--surface)] text-[var(--text-muted)] cursor-default'
                 }`}
               >
@@ -730,6 +758,20 @@ export function JournalView({
                         aria-hidden="true"
                       />
                     )}
+                    {!hasReview && dayNotesCount > 0 && (
+                      <span
+                        className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#D93232] ring-1 ring-white/70"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                ) : isNoteOnly ? (
+                  <>
+                    <span>{day}</span>
+                    <span
+                      className="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-[#D93232]"
+                      aria-hidden="true"
+                    />
                   </>
                 ) : (
                   day
@@ -1570,7 +1612,7 @@ export function JournalView({
       })()}
 
       {/* Main Content Area — БЕЗ кнопки «Попробовать на примере» */}
-      {entries.length === 0 ? (
+      {entries.length === 0 && !(viewMode === 'calendar' && lessonNotes.length > 0) ? (
         <div className="py-10 px-5 rounded-3xl bg-[var(--surface)] border border-[var(--divider)] flex flex-col items-center text-center gap-5">
           <YumePatternStrip tradition={singleTradition} compact />
           <div className="space-y-2 max-w-md">
@@ -1590,7 +1632,7 @@ export function JournalView({
             Добавить первую работу
           </button>
         </div>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && !(viewMode === 'calendar' && lessonNotes.length > 0) ? (
         <div className="py-12 px-5 rounded-3xl bg-[var(--surface)] text-center space-y-3">
           <div className="text-base font-semibold">По выбранным фильтрам записей нет</div>
           <p className="text-sm text-[var(--text-muted)]">
@@ -1926,6 +1968,31 @@ export function JournalView({
                 <X size={18} />
               </button>
             </div>
+
+            {onOpenNotesArchive && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setMenuSheetOpen(false);
+                  onOpenNotesArchive();
+                }}
+                data-testid="menu-lesson-notes-archive-btn"
+                className="w-full p-3 rounded-2xl bg-[var(--surface)] border border-[var(--divider)] hover:border-[var(--divider-strong)] flex items-center gap-3 text-left transition-colors"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[var(--bg)] border border-[var(--divider)] flex items-center justify-center shrink-0">
+                  <NotebookPen size={17} className="text-[var(--yume-red-text)]" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-semibold text-[var(--text)] tabular-nums">
+                    Заметки с занятий ({lessonNotes.length})
+                  </span>
+                  <span className="block text-xs text-[var(--text-muted)] leading-snug">
+                    Архив комментариев сэнсея, поиск и привязка к работам
+                  </span>
+                </span>
+              </button>
+            )}
 
             {filtered.length > 0 && (
               <button

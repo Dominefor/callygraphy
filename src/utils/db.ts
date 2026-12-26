@@ -7,6 +7,7 @@ import type {
   AppSettings,
   ImportLogEntry,
   JournalEntry,
+  LessonNote,
   MasterProfile,
   MediaRecord,
   PhotoEditState,
@@ -37,9 +38,10 @@ import {
   type StudioDrafts,
 } from './studioDrafts';
 import { isTempFrameExpired } from './tempFrames';
+import { getLocalDateKey, sanitizeImportedLessonNotes } from './lessonNotes';
 
 const DB_NAME = 'yume-calligraphy-db';
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const MAX_IMPORT_LOGS = 20;
 
 export interface StrokeCacheRow {
@@ -98,6 +100,11 @@ interface YumeDB extends DBSchema {
     key: string;
     value: TempFrameRecord;
     indexes: { 'by-order': number; 'by-createdAt': number };
+  };
+  lessonNotes: {
+    key: string;
+    value: LessonNote;
+    indexes: { 'by-date': string; 'by-createdAt': number };
   };
 }
 
@@ -166,6 +173,11 @@ export function getDB(): Promise<IDBPDatabase<YumeDB>> {
           const tempStore = db.createObjectStore('tempFrames', { keyPath: 'id' });
           tempStore.createIndex('by-order', 'order');
           tempStore.createIndex('by-createdAt', 'createdAt');
+        }
+        if (!db.objectStoreNames.contains('lessonNotes')) {
+          const notesStore = db.createObjectStore('lessonNotes', { keyPath: 'id' });
+          notesStore.createIndex('by-date', 'date');
+          notesStore.createIndex('by-createdAt', 'createdAt');
         }
       },
     });
@@ -727,9 +739,28 @@ export async function saveCustomMaster(master: MasterProfile): Promise<void> {
   await db.put('masters', { ...master, isCustom: true });
 }
 
-export async function deleteCustomMaster(id: string): Promise<void> {
+export async function deleteCustomMaster(id: string): Promise<{ unlinkedEntries: number }> {
   const db = await getDB();
-  await db.delete('masters', id);
+  const tx = db.transaction(['masters', 'entries'], 'readwrite');
+  const mStore = tx.objectStore('masters');
+  const eStore = tx.objectStore('entries');
+
+  await mStore.delete(id);
+  const allEntries = await eStore.getAll();
+  let unlinkedEntries = 0;
+  for (const entry of allEntries) {
+    if (Array.isArray(entry.masterIds) && entry.masterIds.includes(id)) {
+      const updated: JournalEntry = {
+        ...entry,
+        masterIds: entry.masterIds.filter((mid) => mid !== id),
+        updatedAt: Date.now(),
+      };
+      await eStore.put(updated);
+      unlinkedEntries++;
+    }
+  }
+  await tx.done;
+  return { unlinkedEntries };
 }
 
 export async function getMergedMasters(): Promise<MasterProfile[]> {
@@ -1194,11 +1225,12 @@ export function mergeImportedSettings(
  * + черновики студии + портреты/образцы мастеров) в .zip
  */
 export async function exportBackupZip(): Promise<{ blob: Blob; filename: string }> {
-  const [entries, media, customMasters, settings] = await Promise.all([
+  const [entries, media, customMasters, settings, lessonNotes] = await Promise.all([
     getAllEntries(),
     getAllMedia(),
     getAllCustomMasters(),
     loadSettings(),
+    getAllLessonNotes(),
   ]);
 
   const masterPortraitMediaIds = customMasters
@@ -1227,6 +1259,7 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
   };
 
   zip.file('data.json', JSON.stringify(manifest, null, 2));
+  zip.file('lessonNotes.json', JSON.stringify(lessonNotes, null, 2));
   const mediaFolder = zip.folder('media');
   if (mediaFolder) {
     for (const m of media) {
@@ -1264,7 +1297,12 @@ export async function exportBackupZip(): Promise<{ blob: Blob; filename: string 
 export async function importBackupZip(
   file: File,
   mode: 'merge' | 'replace'
-): Promise<{ entriesImported: number; mediaImported: number; mastersImported: number }> {
+): Promise<{
+  entriesImported: number;
+  mediaImported: number;
+  mastersImported: number;
+  lessonNotesImported: number;
+}> {
   const zip = await JSZip.loadAsync(file);
   const dataFile = zip.file('data.json');
   if (!dataFile) {
@@ -1332,10 +1370,35 @@ export async function importBackupZip(
     );
   }
 
+  let lessonNotesImported = 0;
+  const lessonNotesFile = zip.file('lessonNotes.json');
+  if (lessonNotesFile) {
+    try {
+      const notesRaw = JSON.parse(await lessonNotesFile.async('string')) as unknown;
+      const sanitizedNotes = sanitizeImportedLessonNotes(notesRaw);
+      if (mode === 'replace') {
+        const clearNotesTx = db.transaction('lessonNotes', 'readwrite');
+        await clearNotesTx.objectStore('lessonNotes').clear();
+        await clearNotesTx.done;
+      }
+      if (sanitizedNotes.length > 0) {
+        const notesTx = db.transaction('lessonNotes', 'readwrite');
+        for (const note of sanitizedNotes) {
+          await notesTx.objectStore('lessonNotes').put(note);
+        }
+        await notesTx.done;
+        lessonNotesImported = sanitizedNotes.length;
+      }
+    } catch {
+      // Старые или повреждённые lessonNotes.json не должны ломать импорт основного журнала
+    }
+  }
+
   return {
     entriesImported: parsed.entries.length,
     mediaImported,
     mastersImported,
+    lessonNotesImported,
   };
 }
 
@@ -1535,3 +1598,43 @@ export async function commitTempFramesToJournal(params: {
   await clearAllTempFrames();
   return created;
 }
+
+// ---------- Заметки с занятия (lessonNotes — строго аддитивное хранилище) ----------
+
+export async function getAllLessonNotes(): Promise<LessonNote[]> {
+  try {
+    const db = await getDB();
+    const list = await db.getAll('lessonNotes');
+    return list.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function getLessonNotesByDate(dateKey: string): Promise<LessonNote[]> {
+  try {
+    const db = await getDB();
+    const list = await db.getAllFromIndex('lessonNotes', 'by-date', dateKey);
+    return list.sort((a, b) => a.createdAt - b.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function putLessonNote(note: LessonNote): Promise<LessonNote> {
+  const db = await getDB();
+  const normalized: LessonNote = {
+    ...note,
+    date: note.date || getLocalDateKey(),
+    tags: Array.isArray(note.tags) ? Array.from(new Set(note.tags)) : [],
+    updatedAt: note.updatedAt || Date.now(),
+  };
+  await db.put('lessonNotes', normalized);
+  return normalized;
+}
+
+export async function deleteLessonNote(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('lessonNotes', id);
+}
+
